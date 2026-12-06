@@ -38,7 +38,7 @@
     },
     "packages/deepseek": {
       "name": "@smart-llm/deepseek",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "dependencies": {
         "@smart-llm/core": "workspace:^",
         "@smart-llm/openai-compatible": "workspace:^",
@@ -54,7 +54,7 @@
     },
     "packages/groq": {
       "name": "@smart-llm/groq",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "dependencies": {
         "@smart-llm/core": "workspace:^",
         "@smart-llm/openai-compatible": "workspace:^",
@@ -62,7 +62,7 @@
     },
     "packages/ollama": {
       "name": "@smart-llm/ollama",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "dependencies": {
         "@smart-llm/core": "workspace:^",
         "@smart-llm/openai-compatible": "workspace:^",
@@ -70,7 +70,7 @@
     },
     "packages/openai-compatible": {
       "name": "@smart-llm/openai-compatible",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "dependencies": {
         "@smart-llm/core": "workspace:^",
       },
