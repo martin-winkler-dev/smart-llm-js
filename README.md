@@ -160,22 +160,22 @@ const llm = createLlm({
 
 Unknown limit keys throw `TypeError`. Each model has separate queues for `generate`, `embed`, and batch calls; `modelLimits.concurrency` applies to each queue separately. `sharedLimits` and `modelLimits` rate/token buckets (`rps`, `rpm`, `rpd`, `tpm`, `tpd`, `intervalMs`, `buckets`) are shared across a model's `generate` and `embed` queues, not applied to batch calls.
 
-`limiterOptions` (top-level, applied to every call; integers `>= 0`):
+`limiterOptions` (top-level, applied to every call; integers `>= 0`, or `Infinity` for `maxWaitMs`):
 
 | Option | Default | Description |
 |---|---|---|
-| `maxRetries` | `4` | Retry attempts for timeouts and other isolated retryable errors |
+| `maxRetries` | `4` | Retry attempts for isolated retryable errors (e.g. 408) |
 | `retryDelayMs` | `2_000` | Initial exponential backoff delay in milliseconds |
 | `maxRetryDelayMs` | `300_000` | Maximum backoff delay (5 minutes) |
-| `maxWaitMs` | `900_000` | Maximum queue wait before failing (15 minutes) |
+| `maxWaitMs` | `900_000` | Maximum queue wait before failing (15 minutes); `Infinity` for no limit |
 
-Only errors with `retryable: true` are retried. `maxRetries` bounds timeouts and other isolated retryable errors (`retry_backoff`); these also stop once their cumulative backoff exceeds `maxWaitMs`. Rate limits (`rate_limited`), server errors (`http` 5xx), and network errors (`backoff_global`) retry with backoff until `maxWaitMs`, even with `maxRetries: 0`. Batch calls treat every retryable error as `retry_backoff`. Sleeping retries wait in an unbounded buffer and never block free `modelLimits.concurrency` slots.
+Only errors with `retryable: true` are retried. `maxRetries` bounds isolated retryable errors such as `http` 408, 409, and 425 (`retry_backoff`); these also stop once their cumulative backoff exceeds `maxWaitMs`. Rate limits (`rate_limited`), attempt timeouts (`timeout`), server errors (`http` 5xx), and network errors (`backoff_global`) retry with backoff until `maxWaitMs`, even with `maxRetries: 0`. Batch calls treat every retryable error as `retry_backoff`. Sleeping retries wait in an unbounded buffer and never block free `modelLimits.concurrency` slots.
 
 #### Rate Limit Locks and Probing
 
-Each model queue is FIFO. A retryable HTTP 429, 5xx, or network failure locks that queue (`backoff_global`); the other queues of the model stay open. When the `retry-after` duration (or backoff delay, at least `1_000` ms) elapses, the queue sends one probe request, and queued requests resume only after it succeeds. Other models, including those of the same provider, continue unless they fail themselves.
+Each model queue is FIFO. A retryable HTTP 429, 5xx, attempt timeout, or network failure locks that queue (`backoff_global`); the other queues of the model stay open. When the `retry-after` duration (or backoff delay, at least `1_000` ms) elapses, the queue sends one probe request, and queued requests resume only after it succeeds. Other models, including those of the same provider, continue unless they fail themselves.
 
-If the estimated wait for bucket capacity or a lock exceeds `maxWaitMs`, all waiting requests in that queue end at once: requests that already called the provider return their last provider error (e.g. `rate_limited` with `retryAfterMs`), unstarted requests return `limiter` with `limiterCode: 'MAX_WAIT_EXCEEDED'`. Calls started while the lock exceeds `maxWaitMs` fail without a network request.
+If the estimated wait for bucket capacity or a lock exceeds `maxWaitMs`, every waiting request in that queue (including the probe) fails at once with `limiter` (`limiterCode: 'MAX_WAIT_EXCEEDED'`, `retryable: false`). Requests that already called the provider keep their last provider error as `cause` (e.g. `rate_limited` with `retryAfterMs`) and in `message`; unstarted requests have no `cause`. Calls started while the lock exceeds `maxWaitMs` fail without a network request.
 
 #### Token Booking and `charsPerToken`
 
@@ -533,12 +533,12 @@ Failed calls return `{ ok: false, error }` with `error: LlmError`:
 - `output`: `LlmAnswer` with the unusable answer of the last attempt when a completion was received (`invalid_json`, `truncated`, `blocked`, or an unexpected finish reason).
 - `settings`: `LlmSettings` of the call (on `generate` errors after request preparation; absent on `embed`, `listModels`, and pre-settings errors).
 - `attempts`: provider calls attempted; present after request preparation (`0` if the call failed before dispatch, e.g. `limiter` or `aborted`), absent on validation errors (`invalid_request`, `unsupported`), `listModels`, and pre-queue `embed` errors.
-- Further fields when available: `status` (HTTP status), `retryAfterMs` (parsed `retry-after` delay), `limiterCode` (smart-limit error code), `text`, `usage`, `model`, `ms`, `name`, `provider`.
+- Further fields when available: `status` (HTTP status), `retryAfterMs` (parsed `retry-after` delay), `limiterCode` (smart-limit error code), `text`, `usage`, `model`, `ms`, `name`, `provider`, `cause` (last provider error, without `output`, when the queue halts after an attempt).
 
 | Code | Retryable | Description |
 |---|---|---|
 | `rate_limited` | yes | HTTP 429; locks the queue (`backoff_global`) until `retry-after` or backoff |
-| `timeout` | per adapter | Request timed out (`retry_backoff` when retryable) |
+| `timeout` | per adapter | Request timed out; locks the queue (`backoff_global`) when retryable |
 | `network` | yes | Network or connection failure (`backoff_global`) |
 | `http` | per adapter | HTTP error; retryable 5xx lock the queue (`backoff_global`), other retryable statuses use `retry_backoff`; each adapter's retryable statuses are listed under [Providers](#providers) |
 | `aborted` | no | Call canceled via the caller's `AbortSignal`; canceled before dispatch, it books no tokens |
@@ -547,7 +547,7 @@ Failed calls return `{ ok: false, error }` with `error: LlmError`:
 | `invalid_json` | no | Output is not valid JSON or violates the schema; carries `output`; never retried |
 | `unsupported` | no | Request needs a capability the model lacks (including `embed` on a model without `embeddings`), the adapter does not support an embedding option (`task` / `title`), or the adapter has no `listModels` |
 | `invalid_request` | no | Invalid request or options at call time (unknown fields, unknown model or provider name, invalid `extra`) |
-| `limiter` | no | smart-limit rejected the call before dispatch (`limiterCode`: `COST_EXCEEDS_LIMIT` when the estimate alone exceeds a bucket capacity, `MAX_WAIT_EXCEEDED`, `STOPPED` for released embed chunks, or `BUCKET_FAILED`) |
+| `limiter` | no | smart-limit rejected the call before dispatch or halted the queue (`limiterCode`: `COST_EXCEEDS_LIMIT` when the estimate alone exceeds a bucket capacity, `MAX_WAIT_EXCEEDED`, `STOPPED` for released embed chunks, or `BUCKET_FAILED`; carries the last provider error as `cause` when already attempted) |
 | `unexpected` | per adapter | Unexpected response structure, adapter exception, or adapter result that breaks the contract; retryable only when the adapter marks it |
 
 ### Custom Adapter Contract

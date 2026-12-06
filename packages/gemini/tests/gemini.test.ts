@@ -474,11 +474,20 @@ describe('Gemini answers of failed calls, settings and attempts', () => {
         }
     });
 
-    it('puts no output on a smart-genai error without an answer', async () => {
+    it('puts no output on a smart-genai error without an answer and drops smart-genai cause', async () => {
         const client = fakeClient();
         const error = { code: 'network' as const, message: 'fetch failed', retryable: true };
-        client.generate = async () => ({ ok: false, error: { ...error, settings: { model: 'm' }, attempts: 1 } });
-        expect(await createGeminiProvider(client).generate(request, call)).toEqual({ ok: false, error });
+        client.generate = async () => ({
+            ok: false,
+            error: { ...error, settings: { model: 'm' }, attempts: 1, cause: error },
+        });
+        client.listModels = async () => ({
+            ok: false,
+            error: { ...error, settings: { model: 'm' }, attempts: 1, cause: error },
+        });
+        const gemini = createGeminiProvider(client);
+        expect(await gemini.generate(request, call)).toEqual({ ok: false, error });
+        expect(await gemini.listModels?.()).toEqual({ ok: false, error });
     });
 
     /** Creates test LLM instance wrapping Gemini adapter. */

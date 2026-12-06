@@ -4,6 +4,7 @@
 // Live: generate and listModels on the Gemini Developer API with the free key in env GEMINI_API_KEY.
 // Run with `bun run test:live:gemini` from the repository root; never part of `bun test`.
 // Free key: 9 requests (G0 to G8), 7 on gemini-4-hydrogen (20 free calls per day); G0 is listModels, G8 an unknown model.
+// T1: at most one request (1 ms timeout, usually aborted before the API answers).
 
 import { describe, expect, it } from 'bun:test';
 import { existsSync } from 'node:fs';
@@ -426,4 +427,28 @@ describe.skipIf(llm === undefined)('Gemini generate through createLlm (live, fre
         },
         TEST_TIMEOUT_MS,
     );
+});
+
+describe.skipIf(API_KEY === undefined || API_KEY === '')('Gemini generate attempt timeout (live)', () => {
+    it('T1 1 ms attempt timeout locks the queue and halts with one limiter error', async () => {
+        // backoff (5 s) above maxWaitMs (1 s): the first timeout halts the queue, one request at most
+        const timeoutLlm = createLlm({
+            limiterOptions: { maxRetries: 0, retryDelayMs: 5_000, maxRetryDelayMs: 5_000, maxWaitMs: 1_000 },
+            providers: {
+                gemini: { adapter: createGeminiProvider({ timeoutMs: 1 }), models: { hydrogen: MODEL } },
+            },
+        });
+        const result = await timeoutLlm.hydrogen('Say hi.', { max_tokens: 5 });
+        console.log(`[live] T1: ${result.ok ? 'unexpected ok' : JSON.stringify(result.error)}`);
+        expect(result).toMatchObject({
+            ok: false,
+            error: {
+                code: 'limiter',
+                limiterCode: 'MAX_WAIT_EXCEEDED',
+                retryable: false,
+                attempts: 1,
+                cause: { code: 'timeout', retryable: true },
+            },
+        });
+    }, 60_000);
 });

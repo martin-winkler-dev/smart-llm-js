@@ -1,6 +1,6 @@
 {
   "name": "@smart-llm/anthropic",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "smart-llm provider adapter for Anthropic Claude through the official @anthropic-ai/sdk",
   "keywords": [],
   "author": "Martin Winkler",
@@ -49,7 +49,7 @@
     "test:package": "attw --pack . --profile esm-only"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.5.0",
+    "@anthropic-ai/sdk": "^1.16.0",
     "@smart-llm/core": "workspace:^"
   }
 }

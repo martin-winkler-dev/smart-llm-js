@@ -35,7 +35,7 @@ const BUCKET_METHODS = ['getWaitMs', 'reserve', 'settle'] as const;
 /** Integer limits (lowest value 1). */
 const INTEGER_LIMITS = ['concurrency', 'rps', 'rpm', 'rpd', 'tpm', 'tpd', 'intervalMs'] as const;
 
-/** Members of `LlmLimiterOptions` (integers from 0). */
+/** Members of `LlmLimiterOptions` (integers >= 0; `maxWaitMs` also `Infinity`). */
 const LIMITER_KEYS: ReadonlySet<string> = new Set(['maxRetries', 'retryDelayMs', 'maxRetryDelayMs', 'maxWaitMs']);
 
 /** Milliseconds per second for rps window. */
@@ -76,8 +76,8 @@ export function validateLimits(limits: unknown, option: string): asserts limits 
 }
 
 /**
- * Validates limiter retry and wait options.
- * @throws {TypeError} If any limiter option is not an integer >= 0.
+ * Validates limiter retry and wait options (integers >= 0, or `Infinity` for `maxWaitMs`).
+ * @throws {TypeError} If any limiter option is invalid.
  */
 export function validateLimiterOptions(
     limiterOptions: unknown,
@@ -87,7 +87,8 @@ export function validateLimiterOptions(
     }
     checkKeys(limiterOptions, LIMITER_KEYS, 'limiterOptions.');
     for (const [key, value] of Object.entries(limiterOptions as LlmLimiterOptions)) {
-        if (value !== undefined && (!Number.isInteger(value) || value < 0)) {
+        const isUnlimited = key === 'maxWaitMs' && value === Number.POSITIVE_INFINITY;
+        if (value !== undefined && !isUnlimited && (!Number.isInteger(value) || value < 0)) {
             throw new TypeError(`Invalid value for option "limiterOptions.${key}"`);
         }
     }

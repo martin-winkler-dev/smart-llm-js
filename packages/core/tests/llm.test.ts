@@ -1053,6 +1053,20 @@ describe('limits', () => {
         expect(adapter.calls).toHaveLength(2);
     });
 
+    it('waits without limit with maxWaitMs Infinity', async () => {
+        const adapter = createFakeProvider();
+        const llm = createLlm({
+            limiterOptions: { maxWaitMs: Number.POSITIVE_INFINITY },
+            providers: { p: { adapter, models: { m: { model: 'm', modelLimits: { intervalMs: 50 } } } } },
+        });
+        const results = await Promise.all([
+            llm.generate({ model: 'm', messages }),
+            llm.generate({ model: 'm', messages }),
+        ]);
+        expect(results).toMatchObject([{ ok: true }, { ok: true }]);
+        expect(adapter.calls).toHaveLength(2);
+    });
+
     it('spaces calls with intervalMs and passes limiterOptions', async () => {
         const adapter = createFakeProvider();
         const llm = createLlm({
@@ -1070,11 +1084,11 @@ describe('limits', () => {
             limiterOptions: { maxRetries: 0 },
             providers: { p: { adapter, models: { m: 'm' } } },
         });
-        adapter.reply(failure({ code: 'timeout', message: 'slow', retryable: true }), answer('ok'));
-        expect(await once.generate({ model: 'm', messages })).toMatchObject({ ok: false, error: { code: 'timeout' } });
+        adapter.reply(failure({ code: 'http', status: 408, message: 'slow', retryable: true }), answer('ok'));
+        expect(await once.generate({ model: 'm', messages })).toMatchObject({ ok: false, error: { status: 408 } });
     });
 
-    it('returns provider error when 429 or 5xx backoff exceeds maxWaitMs', async () => {
+    it('returns limiter error with provider error as cause when 429 or 5xx backoff exceeds maxWaitMs', async () => {
         const adapter = createFakeProvider();
         const llm = createLlm({
             limiterOptions: { maxWaitMs: 100, maxRetries: 0 },
@@ -1083,7 +1097,14 @@ describe('limits', () => {
         adapter.reply(failure({ code: 'rate_limited', message: '429', retryable: true, retryAfterMs: 3_600_000 }));
         expect(await llm.m('hi')).toMatchObject({
             ok: false,
-            error: { code: 'rate_limited', retryable: true, retryAfterMs: 3_600_000, attempts: 1 },
+            error: {
+                code: 'limiter',
+                limiterCode: 'MAX_WAIT_EXCEEDED',
+                message: expect.stringContaining('Last error (rate_limited): 429'),
+                retryable: false,
+                attempts: 1,
+                cause: { code: 'rate_limited', retryable: true, retryAfterMs: 3_600_000 },
+            },
         });
         const outage = createLlm({
             limiterOptions: { maxWaitMs: 100, maxRetries: 0 },
@@ -1092,7 +1113,11 @@ describe('limits', () => {
         adapter.reply(failure({ code: 'http', status: 500, message: 'down', retryable: true, retryAfterMs: 1000 }));
         expect(await outage.m('hi')).toMatchObject({
             ok: false,
-            error: { code: 'http', status: 500, message: 'down', retryable: true },
+            error: {
+                code: 'limiter',
+                limiterCode: 'MAX_WAIT_EXCEEDED',
+                cause: { code: 'http', status: 500, message: 'down', retryable: true },
+            },
         });
     });
 
@@ -1148,7 +1173,7 @@ describe('limits', () => {
     it('dispatches next call while retry is in backoff for normal and batch calls', async () => {
         for (const batch of [false, true]) {
             const adapter = createFakeProvider();
-            adapter.reply(failure({ code: 'timeout', message: 'slow', retryable: true }), answer('ok'));
+            adapter.reply(failure({ code: 'http', status: 408, message: 'slow', retryable: true }), answer('ok'));
             const llm = createLlm({
                 limiterOptions: { retryDelayMs: 200, maxRetryDelayMs: 200 },
                 providers: {
@@ -1205,6 +1230,70 @@ describe('limits', () => {
         expect(runningAtStart).toEqual([0, 0, 0, 1, 2]);
     });
 
+    it('locks queue on attempt timeout: single probe, no maxRetries used', async () => {
+        let running = 0;
+        const runningAtStart: number[] = [];
+        const adapter = createFakeProvider();
+        const base = adapter.generate;
+        adapter.generate = async (request, options) => {
+            runningAtStart.push(running);
+            running += 1;
+            await Bun.sleep(20);
+            running -= 1;
+            return base(request, options);
+        };
+        adapter.reply(failure({ code: 'timeout', message: 'slow', retryable: true }), answer('ok'));
+        const llm = createLlm({
+            limiterOptions: { maxRetries: 0 },
+            providers: { p: { adapter, models: { m: 'm' } } },
+        });
+        const first = llm.m('a');
+        await Bun.sleep(50);
+        const results = await Promise.all([first, llm.m('b'), llm.m('c'), llm.m('d')]);
+        expect(results).toMatchObject([
+            { ok: true, data: { attempts: 2 } },
+            { ok: true, data: { attempts: 1 } },
+            { ok: true, data: { attempts: 1 } },
+            { ok: true, data: { attempts: 1 } },
+        ]);
+        // timeout, single probe, then remaining three calls concurrently
+        expect(runningAtStart).toEqual([0, 0, 0, 1, 2]);
+    });
+
+    it('retries 408 per call up to maxRetries', async () => {
+        const adapter = createFakeProvider();
+        adapter.reply(failure({ code: 'http', status: 408, message: 'slow', retryable: true }));
+        const llm = createLlm({
+            limiterOptions: { maxRetries: 1, retryDelayMs: 10, maxRetryDelayMs: 10 },
+            providers: { p: { adapter, models: { m: 'm' } } },
+        });
+        expect(await llm.m('hi')).toMatchObject({ ok: false, error: { code: 'http', status: 408, attempts: 2 } });
+        expect(adapter.calls).toHaveLength(2);
+    });
+
+    it('returns one limiter error for a halt: probe keeps its timeout as cause, waiting call has none', async () => {
+        const adapter = createFakeProvider();
+        adapter.reply(failure({ code: 'timeout', message: 'slow', retryable: true }));
+        const llm = createLlm({
+            limiterOptions: { maxWaitMs: 500, retryDelayMs: 5000, maxRetryDelayMs: 5000 },
+            providers: { p: { adapter, models: { m: { model: 'm', modelLimits: { concurrency: 1 } } } } },
+        });
+        const [probe, waiting] = await Promise.all([llm.m('a'), llm.m('b')]);
+        const halt = { code: 'limiter', limiterCode: 'MAX_WAIT_EXCEEDED', retryable: false };
+        expect(probe).toMatchObject({
+            ok: false,
+            error: {
+                ...halt,
+                message: expect.stringContaining('Last error (timeout): slow'),
+                attempts: 1,
+                cause: { code: 'timeout', message: 'slow', retryable: true },
+            },
+        });
+        expect(waiting).toMatchObject({ ok: false, error: { ...halt, attempts: 0 } });
+        expect(waiting.ok ? undefined : waiting.error.cause).toBeUndefined();
+        expect(adapter.calls).toHaveLength(1);
+    });
+
     it('rejects calls without dispatching while lock exceeds maxWaitMs', async () => {
         const adapter = createFakeProvider();
         const llm = createLlm({
@@ -1217,7 +1306,12 @@ describe('limits', () => {
         );
         expect(await llm.m('hi')).toMatchObject({
             ok: false,
-            error: { code: 'rate_limited', retryAfterMs: 300, attempts: 1 },
+            error: {
+                code: 'limiter',
+                limiterCode: 'MAX_WAIT_EXCEEDED',
+                attempts: 1,
+                cause: { code: 'rate_limited', retryAfterMs: 300 },
+            },
         });
         expect(await llm.m('hi')).toMatchObject({
             ok: false,
@@ -1400,6 +1494,14 @@ describe('invalid configurations and requests', () => {
             ],
             [
                 { providers: { p: { adapter, models: { m: 'm' } } }, limiterOptions: { maxRetries: -1 } },
+                /limiterOptions\.maxRetries/,
+            ],
+            ...[-1, 1.5, Number.NaN, Number.NEGATIVE_INFINITY].map((maxWaitMs): [unknown, RegExp] => [
+                { providers: { p: { adapter, models: { m: 'm' } } }, limiterOptions: { maxWaitMs } },
+                /limiterOptions\.maxWaitMs/,
+            ]),
+            [
+                { providers: { p: { adapter, models: { m: 'm' } } }, limiterOptions: { maxRetries: Infinity } },
                 /limiterOptions\.maxRetries/,
             ],
             [{ providers: { p: { adapter, models: { m: 'm' } } }, limiterOptions: { timeoutMs: 1 } }, /timeoutMs/],

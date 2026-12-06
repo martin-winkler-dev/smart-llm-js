@@ -3,7 +3,8 @@
 
 // Live: Anthropic Messages API through createLlm with the key in env ANTHROPIC_API_KEY.
 // Run with `bun run test:live:anthropic` from the repository root; never part of `bun test`.
-// Requests: 12 HTTP requests (A0 to A11, 11 billed); local check L1 sends none.
+// Requests: 12 HTTP requests (A0 to A11, 11 billed); local check L1 sends none; T1 at most one
+// (1 ms timeout, usually aborted before the API answers).
 
 import { describe, expect, it } from 'bun:test';
 import { existsSync } from 'node:fs';
@@ -413,5 +414,29 @@ describe.skipIf(llm === undefined)('Anthropic Messages API (live)', () => {
             expect(error.message).toContain(reason);
             expect(error.status).toBeUndefined();
         }
+    }, 60_000);
+});
+
+describe.skipIf(API_KEY === undefined || API_KEY === '')('Anthropic attempt timeout (live)', () => {
+    it('T1 1 ms attempt timeout locks the queue and halts with one limiter error', async () => {
+        // backoff (5 s) above maxWaitMs (1 s): the first timeout halts the queue, one request at most
+        const timeoutLlm = createLlm({
+            limiterOptions: { maxRetries: 0, retryDelayMs: 5_000, maxRetryDelayMs: 5_000, maxWaitMs: 1_000 },
+            providers: {
+                anthropic: { adapter: createAnthropicProvider({ timeoutMs: 1 }), models: { haiku: MODEL } },
+            },
+        });
+        const result = await timeoutLlm.haiku('Say hi.', { max_tokens: 5 });
+        console.log(`[live] T1: ${result.ok ? 'unexpected ok' : JSON.stringify(result.error)}`);
+        expect(result).toMatchObject({
+            ok: false,
+            error: {
+                code: 'limiter',
+                limiterCode: 'MAX_WAIT_EXCEEDED',
+                retryable: false,
+                attempts: 1,
+                cause: { code: 'timeout', retryable: true },
+            },
+        });
     }, 60_000);
 });

@@ -3,7 +3,8 @@
 
 // Live: chat completions on the DeepSeek API with the key in env DEEPSEEK_API_KEY.
 // Run with `bun run test:live:deepseek` from the repository root; never part of `bun test`.
-// Requests: 9 HTTP requests (D0 to D8, D0 free), at most 18 with retries; L1 sends none.
+// Requests: 9 HTTP requests (D0 to D8, D0 free), at most 18 with retries; L1 sends none; T1 at most one
+// (1 ms timeout, usually aborted before the API answers).
 
 import { describe, expect, it } from 'bun:test';
 import { existsSync } from 'node:fs';
@@ -319,5 +320,32 @@ describe.skipIf(llm === undefined)('DeepSeek chat completions (live)', () => {
         const batch = await live().flash('x', { batch: true });
         expect(search).toMatchObject({ ok: false, error: { code: 'unsupported' } });
         expect(batch).toMatchObject({ ok: false, error: { code: 'unsupported' } });
+    }, 60_000);
+});
+
+describe.skipIf(API_KEY === undefined || API_KEY === '')('DeepSeek attempt timeout (live)', () => {
+    it('T1 1 ms attempt timeout locks the queue and halts with one limiter error', async () => {
+        // backoff (5 s) above maxWaitMs (1 s): the first timeout halts the queue, one request at most
+        const timeoutLlm = createLlm({
+            limiterOptions: { maxRetries: 0, retryDelayMs: 5_000, maxRetryDelayMs: 5_000, maxWaitMs: 1_000 },
+            providers: {
+                deepseek: {
+                    adapter: createDeepseekProvider({ apiKey: API_KEY ?? '', timeoutMs: 1 }),
+                    models: { flash: MODEL },
+                },
+            },
+        });
+        const result = await timeoutLlm.flash('Say hi.', { max_tokens: 5, reasoning_effort: 'none' });
+        console.log(`[live] T1: ${result.ok ? 'unexpected ok' : JSON.stringify(result.error)}`);
+        expect(result).toMatchObject({
+            ok: false,
+            error: {
+                code: 'limiter',
+                limiterCode: 'MAX_WAIT_EXCEEDED',
+                retryable: false,
+                attempts: 1,
+                cause: { code: 'timeout', retryable: true },
+            },
+        });
     }, 60_000);
 });

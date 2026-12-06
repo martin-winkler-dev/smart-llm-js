@@ -315,7 +315,7 @@ describe('embed', () => {
             },
         });
         adapter.reply(
-            () => ({ ok: false, error: { code: 'timeout', message: 'slow', retryable: true } }),
+            () => ({ ok: false, error: { code: 'http', status: 408, message: 'slow', retryable: true } }),
             (request) => ({
                 ok: true,
                 data: { embeddings: [[request.input.length]], model: request.model, usage: { inputTokens: 1 }, ms: 1 },
@@ -375,7 +375,7 @@ describe('embed', () => {
         });
     });
 
-    it('keeps the provider error when a long backoff makes unstarted calls exceed maxWaitMs', async () => {
+    it('keeps the provider error as cause when a long backoff makes unstarted calls exceed maxWaitMs', async () => {
         const adapter = createEmbedProvider();
         adapter.reply(() => ({
             ok: false,
@@ -400,11 +400,11 @@ describe('embed', () => {
             expect(await llm.embed({ model: 'v', input: ['a', 'b', 'c'] })).toMatchObject({
                 ok: false,
                 error: {
-                    code: 'rate_limited',
-                    status: 429,
-                    retryAfterMs: 10_000,
-                    retryable: true,
+                    code: 'limiter',
+                    limiterCode: 'MAX_WAIT_EXCEEDED',
+                    retryable: false,
                     attempts: concurrency,
+                    cause: { code: 'rate_limited', status: 429, retryAfterMs: 10_000, retryable: true },
                 },
             });
         }
@@ -414,7 +414,7 @@ describe('embed', () => {
         const adapter = createEmbedProvider();
         adapter.reply((request) =>
             request.input[0]?.text === 'a'
-                ? { ok: false, error: { code: 'timeout', message: 'slow', retryable: true } }
+                ? { ok: false, error: { code: 'http', status: 408, message: 'slow', retryable: true } }
                 : {
                       ok: false,
                       error: {
@@ -443,11 +443,16 @@ describe('embed', () => {
         });
         expect(await llm.embed({ model: 'v', input: ['a', 'b'] })).toMatchObject({
             ok: false,
-            error: { code: 'rate_limited', status: 429, retryAfterMs: 10_000, retryable: true, attempts: 2 },
+            error: {
+                code: 'limiter',
+                limiterCode: 'MAX_WAIT_EXCEEDED',
+                attempts: 2,
+                cause: { code: 'rate_limited', status: 429, retryAfterMs: 10_000 },
+            },
         });
     });
 
-    it('returns http error when 503 backoff exceeds maxWaitMs, limiter error on bucket wait', async () => {
+    it('returns limiter error with http cause when 503 backoff exceeds maxWaitMs, without cause on bucket wait', async () => {
         const adapter = createEmbedProvider();
         /** Creates LLM instance with one text per call and given model limits. */
         function create(modelLimits: { concurrency?: number; rpm?: number }, retryDelayMs: number) {
@@ -473,16 +478,18 @@ describe('embed', () => {
         }));
         expect(await create({ concurrency: 1 }, 5000).embed({ model: 'v', input: ['a', 'b', 'c'] })).toMatchObject({
             ok: false,
-            error: { code: 'http', status: 503, retryable: true, attempts: 1 },
+            error: { code: 'limiter', attempts: 1, cause: { code: 'http', status: 503, retryable: true } },
         });
         adapter.reply((request) => ({
             ok: true,
             data: { embeddings: [[1]], model: request.model, usage: { inputTokens: 1 }, ms: 1 },
         }));
-        expect(await create({ rpm: 1 }, 1).embed({ model: 'v', input: ['a', 'b'] })).toMatchObject({
+        const bucketWait = await create({ rpm: 1 }, 1).embed({ model: 'v', input: ['a', 'b'] });
+        expect(bucketWait).toMatchObject({
             ok: false,
             error: { code: 'limiter', limiterCode: 'MAX_WAIT_EXCEEDED', retryable: false, attempts: 1 },
         });
+        expect(bucketWait.ok ? undefined : bucketWait.error.cause).toBeUndefined();
     });
 
     it('returns aborted when caller aborts during 503 retry backoff', async () => {
@@ -555,8 +562,12 @@ describe('embed', () => {
             llm.embed({ model: 'v', input: ['b', 'c'] }),
         ]);
         expect(performance.now() - startedAt).toBeLessThan(2000);
-        expect(first).toMatchObject({ ok: false, error: { code: 'http', status: 503 } });
+        expect(first).toMatchObject({
+            ok: false,
+            error: { code: 'limiter', limiterCode: 'MAX_WAIT_EXCEEDED', cause: { code: 'http', status: 503 } },
+        });
         expect(second).toMatchObject({ ok: false, error: { code: 'limiter', limiterCode: 'MAX_WAIT_EXCEEDED' } });
+        expect(second.ok ? undefined : second.error.cause).toBeUndefined();
         expect(signals.get('b')?.aborted).toBe(false);
         expect(signals.has('c')).toBe(false);
     });

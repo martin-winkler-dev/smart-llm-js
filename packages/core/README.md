@@ -95,17 +95,17 @@ Sampling defaults (`temperature`, `top_p`, `max_tokens` / `max_completion_tokens
 | `intervalMs` | Minimum milliseconds between call starts (integer `>= 1`) |
 | `buckets` | Custom `smart-limit` buckets |
 
-`limiterOptions` (integers `>= 0`):
+`limiterOptions` (integers `>= 0`, or `Infinity` for `maxWaitMs`):
 
 | Option | Default | Description |
 |---|---|---|
-| `maxRetries` | `4` | Retry attempts for timeouts and isolated retryable errors |
+| `maxRetries` | `4` | Retry attempts for isolated retryable errors (e.g. 408) |
 | `retryDelayMs` | `2_000` | Initial exponential backoff delay (ms) |
 | `maxRetryDelayMs` | `300_000` | Maximum backoff delay (ms) |
-| `maxWaitMs` | `900_000` | Maximum queue wait before failing (ms) |
+| `maxWaitMs` | `900_000` | Maximum queue wait before failing (ms); `Infinity` for no limit |
 
-- **Retries**: only errors with `retryable: true` are retried. Retryable `rate_limited`, `network`, and `http` 5xx errors lock the queue until `retry-after` (or backoff, at least `1_000` ms) elapses, then send one probe request before queued calls resume; they retry until `maxWaitMs` regardless of `maxRetries`. Other retryable errors (e.g. `timeout`) count against `maxRetries`.
-- **Wait limit**: calls exceeding `maxWaitMs` fail with `limiter` (`limiterCode: 'MAX_WAIT_EXCEEDED'`), or with the last provider error if already attempted.
+- **Retries**: only errors with `retryable: true` are retried. Retryable `rate_limited`, `timeout`, `network`, and `http` 5xx errors lock the queue until `retry-after` (or backoff, at least `1_000` ms) elapses, then send one probe request before queued calls resume; they retry until `maxWaitMs` regardless of `maxRetries`. Other retryable errors (e.g. `http` 408, 409, 425) count against `maxRetries`.
+- **Wait limit**: when a wait or lock exceeds `maxWaitMs`, every waiting call in the queue (including the probe) fails with `limiter` (`limiterCode: 'MAX_WAIT_EXCEEDED'`, `retryable: false`); calls that already ran an attempt keep their last provider error as `cause` and in `message`.
 - **Token estimate**: `charsPerToken` (global, provider, or model; default `4`) sets the booked estimate. `generate` books `Math.ceil(characters / charsPerToken) + (images * 1_000) + (max_tokens ?? 1_000)` and settles to `inputTokens + outputTokens + reasoningTokens` when usage is reported (`null` counts as `0`); `rate_limited` errors without usage refund to `0`, other errors without usage keep the estimate. `embed` books `Math.ceil(characters / charsPerToken)` per chunk and settles to `usage.inputTokens`.
 - **Batch queue**: `batch: true` calls are bounded only by `modelLimits.concurrency` and `limiterOptions`, skipping token booking, `sharedLimits`, non-concurrency `modelLimits`, and queue locks; every retryable error counts against `maxRetries`.
 
@@ -164,12 +164,12 @@ Sampling defaults (`temperature`, `top_p`, `max_tokens` / `max_completion_tokens
 
 ## Errors
 
-`LlmError`: `{ code, message, retryable, output?, settings?, attempts?, status?, retryAfterMs?, limiterCode?, text?, usage?, model?, ms?, name?, provider? }`. `settings` is absent on `invalid_request`, `unsupported`, `embed`, `listModels`, and pre-settings `unexpected` errors; `attempts` is absent on `invalid_request`, `unsupported`, `listModels`, and pre-queue `embed` errors.
+`LlmError`: `{ code, message, retryable, output?, settings?, attempts?, status?, retryAfterMs?, limiterCode?, text?, usage?, model?, ms?, name?, provider?, cause? }`. `cause` holds the last provider error (without `output`) when the queue halts after an attempt. `settings` is absent on `invalid_request`, `unsupported`, `embed`, `listModels`, and pre-settings `unexpected` errors; `attempts` is absent on `invalid_request`, `unsupported`, `listModels`, and pre-queue `embed` errors.
 
 | Code | Retryable | When |
 |---|---|---|
 | `rate_limited` | yes | HTTP 429; locks the queue until `retry-after` or backoff |
-| `timeout` | per adapter | Request timed out |
+| `timeout` | per adapter | Request timed out; locks the queue when retryable |
 | `network` | yes | Connection failure; locks the queue |
 | `http` | per adapter | HTTP error; 5xx lock the queue when retryable |
 | `aborted` | no | Caller `signal` aborted |
@@ -178,7 +178,7 @@ Sampling defaults (`temperature`, `top_p`, `max_tokens` / `max_completion_tokens
 | `invalid_json` | no | Answer is not valid JSON or violates the schema; carries `output` |
 | `unsupported` | no | Capability or `listModels` not available |
 | `invalid_request` | no | Invalid request, options, model or provider name, or `extra` |
-| `limiter` | no | smart-limit rejected the call before dispatch (`limiterCode`: `COST_EXCEEDS_LIMIT`, `MAX_WAIT_EXCEEDED`, `STOPPED`, or `BUCKET_FAILED`) |
+| `limiter` | no | smart-limit rejected the call before dispatch or halted the queue (`limiterCode`: `COST_EXCEEDS_LIMIT`, `MAX_WAIT_EXCEEDED`, `STOPPED`, or `BUCKET_FAILED`; last provider error as `cause` when already attempted) |
 | `unexpected` | per adapter | Malformed response, adapter exception, or adapter result that breaks the contract |
 
 ## Helpers

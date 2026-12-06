@@ -132,7 +132,13 @@ export function createGeminiProvider(client: GenaiClient | GeminiOptions = {}): 
             try {
                 const result = await genai.listModels(options);
                 if (!result.ok) {
-                    const { output: _output, settings: _settings, attempts: _attempts, ...error } = result.error;
+                    const {
+                        output: _output,
+                        settings: _settings,
+                        attempts: _attempts,
+                        cause: _cause,
+                        ...error
+                    } = result.error;
                     return { ok: false, error };
                 }
                 return {
@@ -229,9 +235,9 @@ function toProviderOutput(output: GenaiOutput): LlmProviderOutput {
     return rest;
 }
 
-/** Normalizes smart-genai error into provider error. */
+/** Normalizes smart-genai error into provider error; `cause` only comes from smart-genai named models. */
 function toProviderError(error: GenaiError): LlmProviderError {
-    const { settings: _settings, attempts: _attempts, output, ...rest } = error;
+    const { settings: _settings, attempts: _attempts, cause: _cause, output, ...rest } = error;
     return output === undefined ? rest : { ...rest, output: toProviderOutput(output) };
 }
 

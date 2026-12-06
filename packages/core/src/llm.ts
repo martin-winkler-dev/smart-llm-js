@@ -173,6 +173,12 @@ const DEFAULT_CHARS_PER_TOKEN = 4;
 /** Lowest HTTP status indicating server error (5xx). */
 const MIN_SERVER_ERROR_STATUS = 500;
 
+/** Limiter codes of halted queue: wait or lock past `maxWaitMs`, or stop. */
+const HALT_CODES: ReadonlySet<string> = new Set(['MAX_WAIT_EXCEEDED', 'STOPPED']);
+
+/** Retryable error codes signaling outage: lock queue behind single probe. */
+const GLOBAL_ERROR_CODES: ReadonlySet<string> = new Set(['rate_limited', 'network', 'timeout']);
+
 // -------------------------------------------------------------------
 // --- 3. Exported Functions
 // -------------------------------------------------------------------
@@ -816,7 +822,7 @@ function validateExtra(adapter: LlmProvider, extra: unknown, option: string): vo
 /**
  * **Executes single provider attempt**: calls provider adapter and validates answer JSON.
  *
- * - normal call: 429 or outage locks model queue; reported usage settles token buckets
+ * - normal call: 429, timeout or outage locks model queue; reported usage settles token buckets
  * - batch call: retries retryable errors with backoff without locking queue
  */
 async function attempt(
@@ -920,10 +926,11 @@ function toJobError(error: AttemptError): { ok: false; error: JobError } {
 }
 
 /**
- * **Maps error to queue retry type**: determines backoff strategy for smart-limit queue.
+ * **Maps error to queue retry type**: outages lock queue, request errors retry alone.
  *
- * - `backoff_global`: 429, network errors, and 5xx server outages that pause queue
- * - `retry_backoff`: transient request errors (timeouts, 408/409/425)
+ * - `backoff_global` (single probe, no `maxRetries` used, bounded by `maxWaitMs`): retryable 429, 5xx, network,
+ *   attempt timeout
+ * - `retry_backoff`: other retryable errors (e.g. 408, 409, 425)
  * - `fatal`: non-retryable errors
  */
 function jobErrorType(error: AttemptError): JobErrorType {
@@ -931,9 +938,7 @@ function jobErrorType(error: AttemptError): JobErrorType {
         return 'fatal';
     }
     const isServerError = error.code === 'http' && (error.status ?? 0) >= MIN_SERVER_ERROR_STATUS;
-    return error.code === 'rate_limited' || error.code === 'network' || isServerError
-        ? 'backoff_global'
-        : 'retry_backoff';
+    return GLOBAL_ERROR_CODES.has(error.code) || isServerError ? 'backoff_global' : 'retry_backoff';
 }
 
 /** Creates result object from job outcome with settings and attempt count. */
@@ -963,23 +968,39 @@ function toCallError(entry: ModelEntry, error: AttemptError, settings: LlmSettin
     };
 }
 
-/** Maps smart-limit limiter error or underlying cause to attempt error. */
+/**
+ * **Maps smart-limit limiter error to attempt error**.
+ *
+ * - halt (`MAX_WAIT_EXCEEDED`, `STOPPED`): same `limiter` error for every call, probe included; call's last provider
+ *   error as `cause` and in `message`
+ * - failure (`RETRIES_EXHAUSTED`, `FATAL`): last provider error
+ */
 function fromLimiterError(error: LimiterError, job: { lastError?: AttemptError }): AttemptError {
     if (error.code === 'ABORTED') {
         return { code: 'aborted', message: 'Aborted', retryable: false };
+    }
+    if (HALT_CODES.has(error.code)) {
+        return haltError(error, job.lastError);
     }
     const cause = error.cause as { cause?: unknown } | undefined;
     const last = cause?.cause as AttemptError | undefined;
     if (last !== undefined && typeof last === 'object' && 'code' in last && 'retryable' in last) {
         return last;
     }
-    if (job.lastError !== undefined && (error.code === 'MAX_WAIT_EXCEEDED' || error.code === 'STOPPED')) {
-        return job.lastError;
-    }
     if (error.code === 'TIMEOUT') {
         return { code: 'timeout', message: error.message, retryable: true };
     }
     return { code: 'limiter', message: error.message, retryable: false, limiterCode: error.code };
+}
+
+/** Creates `limiter` error of halted queue; call's last provider error as `cause` and in `message`. */
+function haltError(error: LimiterError, last: AttemptError | undefined): AttemptError {
+    const halt: AttemptError = { code: 'limiter', message: error.message, retryable: false, limiterCode: error.code };
+    if (last === undefined) {
+        return halt;
+    }
+    const { output: _output, cause: _cause, ...cause } = last;
+    return { ...halt, message: `${error.message} Last error (${last.code}): ${last.message}`, cause };
 }
 
 /** Creates unexpected error from thrown exception. */

@@ -271,7 +271,8 @@ export type LlmEmbedOutput = {
  * - `blocked`, `truncated`, `invalid_json`: unusable completion responses
  * - `unsupported`: model lacks capability requested
  * - `invalid_request`: malformed request or options
- * - `limiter`: queue wait or quota refusal; unexpected: uncaught exception
+ * - `limiter`: queue wait or quota refusal, or halted queue (`maxWaitMs`, stop) with last provider error as `cause`
+ * - `unexpected`: uncaught exception
  */
 export type LlmErrorCode =
     | 'rate_limited'
@@ -293,6 +294,8 @@ export type LlmErrorCode =
  * - `code`, `message`, `retryable`: failure classification and retry guidance
  * - `output`: unusable answer details when completion arrived
  * - `settings`, `attempts`: applied settings and attempt count
+ * - `cause`: last provider error (without `output`) when queue halted after attempt (`limiterCode`
+ *   `MAX_WAIT_EXCEEDED` or `STOPPED`)
  */
 export type LlmError = {
     code: LlmErrorCode;
@@ -310,6 +313,7 @@ export type LlmError = {
     output?: LlmAnswer;
     settings?: LlmSettings;
     attempts?: number;
+    cause?: LlmError;
 };
 
 // -------------------------------------------------------------------
@@ -441,7 +445,7 @@ export type LlmLimits = {
  *
  * - `maxRetries`: maximum retry attempts on transient failures (default 4)
  * - `retryDelayMs` and `maxRetryDelayMs`: exponential backoff range
- * - `maxWaitMs`: maximum wait time for bucket space, lock release, or retry
+ * - `maxWaitMs`: maximum wait time for bucket space, lock release, or retry; `Infinity` for no wait limit
  */
 export type LlmLimiterOptions = {
     maxRetries?: number;

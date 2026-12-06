@@ -334,7 +334,7 @@ describe('Ollama through createLlm', () => {
             throw new TypeError('connection refused');
         }
         const { jsonMode: _jsonMode, ...withoutJson } = settings;
-        // Network failure lock duration (>=1s) exceeds maxWaitMs, surfacing network error directly
+        // Network failure lock duration (>=1s) exceeds maxWaitMs, returning a limiter error with network cause
         for (const answer of [notFound, refused]) {
             const result = await ollamaLlm(answer).llm.qwen('count?');
             expect(result).toMatchObject({ ok: false, error: { ...names, settings: withoutJson, attempts: 1 } });

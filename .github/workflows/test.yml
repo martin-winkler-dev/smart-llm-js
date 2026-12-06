@@ -44,7 +44,7 @@ jobs:
       - name: Test & Coverage
         shell: bash
         env:
-          NO_COLOR: "1"
+          NO_COLOR: '1'
         # bun exits 1 on a missed coverageThreshold without printing why
         # sed/cat -s: drop bun's empty per-file ::group:: blocks and blank-line runs
         run: |
