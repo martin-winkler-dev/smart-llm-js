@@ -12,7 +12,7 @@ Unified multi-provider client for Anthropic, Gemini, DeepSeek, Groq, local Ollam
 
 | Package | Description |
 |---|---|
-| [`@smart-llm/core`](packages/core#readme) | Coordinator (`createLlm`), message and tool helpers (`assistantMessage`, `toolMessage`), image helpers (`imagePart`, `imageFromFile`), JSON schema utilities (`cleanSchema`, `toStrictSchema`, `removeOptionalNulls`, `findSchemaMismatch`, `parseJsonText`, `schemaInstruction`), and TypeScript types |
+| [`@smart-llm/core`](packages/core#readme) | Coordinator (`createLlm`), pull worker (`createLlmWorker`), message and tool helpers (`assistantMessage`, `toolMessage`), image helpers (`imagePart`, `imageFromFile`), JSON schema utilities (`cleanSchema`, `toStrictSchema`, `removeOptionalNulls`, `findSchemaMismatch`, `parseJsonText`, `schemaInstruction`), and TypeScript types |
 | [`@smart-llm/anthropic`](packages/anthropic#readme) | Anthropic Claude adapter (`createAnthropicProvider`, `ANTHROPIC_SUPPORT`, `ANTHROPIC_API_KEY_ENV`, `DEFAULT_MAX_TOKENS`) via `@anthropic-ai/sdk` |
 | [`@smart-llm/gemini`](packages/gemini#readme) | Gemini adapter (`createGeminiProvider`, `GEMINI_SUPPORT`, `GEMINI_API_KEY_ENV`) for the Developer API and Vertex AI via [smart-genai](https://www.npmjs.com/package/smart-genai) |
 | [`@smart-llm/deepseek`](packages/deepseek#readme) | DeepSeek adapter (`createDeepseekProvider`, `DEEPSEEK_SUPPORT`, `DEEPSEEK_API_KEY_ENV`) |
@@ -106,7 +106,7 @@ const bracket = await llm['ds-flash']('Explain gravity in one sentence');
 - **Aliases**: the same provider model id can be registered under several names with different defaults, capabilities, or limits (e.g. `flash` and `flash-think`).
 - **Immutable config and settings**: configuration objects, defaults, `extra`, and per-call `settings` are deep-cloned, so external mutations never affect running or later calls. Each call also deep-clones the request fields (`messages`, `tools`, `stop`, `response_format` with its `schema`) and the `extra` layers, so the caller can change its objects while a call waits in the queue, and an adapter that mutates its input cannot change stored defaults. Only plain objects and arrays are cloned; other values (strings such as image data URLs, class instances) are passed by reference.
 - **Strict validation**: request, message, content part, and `image_url` keys are validated; unknown keys (including OpenAI's `name` and `refusal` or DeepSeek's `prefix` on messages) fail with `invalid_request`. Send provider-specific fields through the adapter (e.g. `extra` or `mapBody` for openai-compatible). `response_format.json_schema.name` must match `^[A-Za-z0-9_-]{1,64}$`. Request fields and `extra` with circular references fail with `invalid_request`.
-- **Error safety**: `createLlm`, `create*Provider`, `imagePart`, and `imageFromFile` throw `TypeError` on invalid configuration, credentials, or image input (`imageFromFile` also rejects on filesystem errors). `generate`, `embed`, `listModels`, and `llm.<name>()` never throw or reject; every call returns `{ ok: true, data }` or `{ ok: false, error }`.
+- **Error safety**: `createLlm`, `createLlmWorker`, `create*Provider`, `imagePart`, and `imageFromFile` throw `TypeError` on invalid configuration, credentials, or image input (`imageFromFile` also rejects on filesystem errors). `generate`, `embed`, `listModels`, and `llm.<name>()` never throw or reject; every call returns `{ ok: true, data }` or `{ ok: false, error }`.
 
 ### Defaults and Extra
 
@@ -169,11 +169,11 @@ Unknown limit keys throw `TypeError`. Each model has separate queues for `genera
 | `maxRetryDelayMs` | `300_000` | Maximum backoff delay (5 minutes) |
 | `maxWaitMs` | `900_000` | Maximum queue wait before failing (15 minutes); `Infinity` for no limit |
 
-Only errors with `retryable: true` are retried. `maxRetries` bounds isolated retryable errors such as `http` 408, 409, and 425 (`retry_backoff`); these also stop once their cumulative backoff exceeds `maxWaitMs`. Rate limits (`rate_limited`), attempt timeouts (`timeout`), server errors (`http` 5xx), and network errors (`backoff_global`) retry with backoff until `maxWaitMs`, even with `maxRetries: 0`. Batch calls treat every retryable error as `retry_backoff`. Sleeping retries wait in an unbounded buffer and never block free `modelLimits.concurrency` slots.
+Only errors with `retryable: true` are retried. Isolated retryable errors such as `http` 408, 409, and 425 retry with exponential backoff up to `maxRetries`, and stop if cumulative backoff exceeds `maxWaitMs`. Rate limits (`rate_limited`), retryable attempt timeouts (`timeout`), server errors (`http` 5xx), and network errors lock the queue and retry with backoff until `maxWaitMs`, even with `maxRetries: 0`. Batch calls retry every retryable error up to `maxRetries` without locking the queue. Sleeping retries wait in an unbounded buffer and never block free `modelLimits.concurrency` slots.
 
 #### Rate Limit Locks and Probing
 
-Each model queue is FIFO. A retryable HTTP 429, 5xx, attempt timeout, or network failure locks that queue (`backoff_global`); the other queues of the model stay open. When the `retry-after` duration (or backoff delay, at least `1_000` ms) elapses, the queue sends one probe request, and queued requests resume only after it succeeds. Other models, including those of the same provider, continue unless they fail themselves.
+Each model queue is FIFO. A retryable HTTP 429, 5xx, attempt timeout, or network failure locks that queue; the other queues of the model stay open. When the `retry-after` duration (or backoff delay, at least `1_000` ms) elapses, the queue sends one probe request, and queued requests resume only after it succeeds. Other models, including those of the same provider, continue unless they fail themselves.
 
 If the estimated wait for bucket capacity or a lock exceeds `maxWaitMs`, every waiting request in that queue (including the probe) fails at once with `limiter` (`limiterCode: 'MAX_WAIT_EXCEEDED'`, `retryable: false`). Requests that already called the provider keep their last provider error as `cause` (e.g. `rate_limited` with `retryAfterMs`) and in `message`; unstarted requests have no `cause`. Calls started while the lock exceeds `maxWaitMs` fail without a network request.
 
@@ -183,6 +183,85 @@ If the estimated wait for bucket capacity or a lock exceeds `maxWaitMs`, every w
 
 - **`generate`**: books `Math.ceil(characters / charsPerToken) + (images * 1_000) + (max_tokens ?? 1_000)`. Characters count message texts (including the schema instruction of the `prompt` and `grammar` JSON modes), assistant `reasoning`, `JSON.stringify(tools)`, assistant tool call names and arguments, and tool message contents. When the provider reports usage (on a result or an error), the booking settles to `inputTokens + outputTokens + reasoningTokens` (`null` counts as `0`). `rate_limited` errors without usage refund the booking (`tokens: 0`); other errors without usage keep the estimate.
 - **`embed`**: each chunk books `Math.ceil(characters / charsPerToken)` over input `text` and `title` strings and settles to `usage.inputTokens` when reported.
+
+### Pull Workers (`createLlmWorker`)
+
+For database-backed or external job queues where pushing all pending items into memory at once would over-claim leases, `createLlmWorker(llm, options)` binds a pull-based worker to a configured `llm` model. It shares the model's live `sharedLimits`, `modelLimits`, concurrency limits, defaults, capabilities, and token accounting.
+
+```ts
+import { createLlmWorker } from '@smart-llm/core';
+
+const worker = createLlmWorker(llm, {
+    model: 'flash',                    // or kind: 'embed' for embedding models
+    limiterOptions: { maxWaitMs: Infinity },
+    fetchJob: async () => {
+        const row = await db.claimNextFor('flash');
+        if (!row) return null;
+        return { job: row, input: row.messages, options: { response_format: row.schema } };
+    },
+    onJobDone: async (job, result, info) => {
+        if (result.ok) await db.markDone(job.id, result.data);
+        else if (info.status === 'released') await db.requeue(job.id); // stopped / aborted / max_wait_exceeded
+        else await db.markFailed(job.id, result.error);
+    },
+});
+
+// One-shot drain until fetchJob() returns null:
+const summary = await worker.drain();
+
+// Or long-running daemon: idles when empty, resumes on wake(), exits on stop():
+const daemon = worker.start();
+worker.wake();
+await worker.whenIdle();
+await worker.stop(); // graceful (finishes in-flight HTTP, releases buffered); stop({ abort: true }) aborts in-flight
+```
+
+#### Options
+
+`createLlmWorker` throws `TypeError` on invalid options (unconfigured `model`, `kind: 'embed'` on a model without `embeddings`, invalid numbers/callbacks, or unknown keys).
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `model` | `string` | *required* | Configured model name on `llm` |
+| `kind` | `'generate'` \| `'embed'` | `'generate'` | Request type; `'embed'` requires `capabilities.embeddings` |
+| `fetchJob` | `() => job \| null \| undefined \| Promise<...>` | *required* | Serialized pull callback; returns `{ job, input, options? }` (generate) or `{ job, input, task?, dimensions? }` (embed), or `null`/`undefined` when empty; throwing halts the run with `FETCH_FAILED` |
+| `onJobDone` | `(job, result, info) => unknown` | `undefined` | Awaited on completion, failure, or release; holds the worker slot until settled |
+| `concurrency` | `number` | model/provider cap, else `5` | Max in-flight jobs (integer `>= 1`); capped at `min(concurrency, modelLimits.concurrency, sharedLimits.concurrency)` |
+| `maxBufferSize` | `number` | `effectiveConcurrency + 1` | Max buffered unstarted/retrying jobs (integer `>= 1` or `Infinity`); pass `1` for strict single-item buffering |
+| `limiterOptions` | `LlmLimiterOptions` | `createLlm` options | Overrides merged over top-level `limiterOptions` (`undefined` keeps base value) |
+| `timeoutMs` | `number` \| `false` | disabled | Per-HTTP-attempt timeout in ms (`> 0`, at most `2_147_483_647`); `false`, `0`, `Infinity`, or `undefined` disables |
+| `defaults` | `LlmDefaults` | `undefined` | Generate only; layered over model defaults and below per-job `options` |
+| `extra` | `Record<string, unknown>` | `undefined` | Generate only; layered over model `extra` and below per-job `options.extra` |
+
+#### Methods
+
+| Method | Returns | Description |
+|---|---|---|
+| `drain(options?)` | `Promise<Result<LlmWorkerSummary, LimiterError>>` | Runs until `fetchJob()` returns `null`/`undefined`, halted, or stopped; pass `{ force: true }` to clear a persisted backoff lock |
+| `start(options?)` | `Promise<Result<LlmWorkerSummary, LimiterError>>` | Daemon mode; sleeps when empty, wakes on `wake()`, exits on `stop()` or halt; accepts `{ force: true }` |
+| `wake()` | `LlmWorkerStatus` | Wakes an idle daemon or re-polls an active `drain()` / daemon |
+| `stop(options?)` | `Promise<Result<LlmWorkerSummary, LimiterError>>` | Stops the active run (graceful by default; `{ abort: true }` aborts in-flight HTTP). Never `await worker.stop()` inside any worker callback — call `void worker.stop()` |
+| `whenIdle()` | `Promise<void>` | Resolves when not running or sleeping in daemon mode |
+| `isIdle()` | `boolean` | `true` when not running or sleeping in daemon mode |
+| `getStatus()` | `LlmWorkerStatus` | Current `{ state, mode, inFlight, finishing, buffered, lockedUntil, lastStoppedBy, totals }`; `totals` keeps cumulative `{ done, failed, released }` of the current or last run (even after `FETCH_FAILED`) |
+
+#### Behavior
+
+- **Pull & buffering**: `fetchJob()` is strictly serialized and skipped while a worker backoff lock is active. Default `maxBufferSize` (`effectiveConcurrency + 1`) lets sleeping retries wait without stalling free slots while buffering at most one head-of-line unstarted job during token-limit waits.
+- **Slots & locks**: the worker's own concurrency slot stays occupied until `await onJobDone()` settles, while shared `modelLimits` and `sharedLimits` concurrency releases on HTTP completion so DB commits can overlap with push or sibling-model calls. Rate, token, and concurrency limits are shared with `llm`; backoff locks are **per-worker**.
+- **Per-job validation**: generate jobs reject per-job `signal` and `batch: true` (a model's `batch.default` is disabled in workers); embed jobs above `maxInputs` fail rather than splitting. Invalid job payloads fail with `status: 'failed'` and `reason: 'error'` (never `'released'`, even during `stop()`).
+- **Per-attempt timeout**: `timeoutMs` locks the worker on expiry and fails an individual job after `maxRetries + 1` own timeouts (same cap as adapter-reported timeouts). This cap is only reached if those timeouts and backoff waits fit within `limiterOptions.maxWaitMs`; otherwise the run halts with `max_wait_exceeded` and releases the job first, so keep `(maxRetries + 1) × timeoutMs` well below `maxWaitMs`.
+- **Summary & errors**: `LlmWorkerSummary` is `{ done, failed, released, stoppedBy }` (`stoppedBy`: `'empty' | 'stop' | 'max_wait_exceeded'`). `LimiterError` and `LimiterErrorCode` are re-exported from `@smart-llm/core` (codes: `FETCH_FAILED`, `ALREADY_RUNNING`, `MAX_WAIT_EXCEEDED`, `BUCKET_FAILED`).
+- **`onJobDone` metadata**: `info` is `{ status: 'done' | 'failed' | 'released', reason: 'completed' | 'error' | 'stopped' | 'aborted' | 'max_wait_exceeded' | 'cost_exceeds_limit', attempts, waitMs, attemptMs }`.
+
+| Hook | When it fires | Awaited | Mode |
+|---|---|---|---|
+| `onJobDone` | Job completes, fails, or is released | Yes (holds worker slot) | `drain` & `daemon` |
+| `onAttempt` | After every HTTP attempt (`{ attempt, durationMs, willRetry, error? }`) | Yes | `drain` & `daemon` |
+| `onBackoff` | Attempt triggers a new worker backoff lock (`{ lockedUntil, waitMs, error }`, `waitMs > 0`) | Yes | `drain` & `daemon` |
+| `onIdle` | Queue drains, before daemon sleeps | Yes | `daemon` only |
+| `onHalt` | Run halts on `FETCH_FAILED`, `BUCKET_FAILED`, or `max_wait_exceeded` (never on `stop()`); delay/backoff before restarting (with `{ force: true }` after `max_wait_exceeded`) to avoid a tight loop | Yes | `drain` & `daemon` |
+| `onError` | Any worker callback throws or rejects (`(error, { source, job? })`) | No | `drain` & `daemon` |
 
 ### Capabilities
 
@@ -537,10 +616,10 @@ Failed calls return `{ ok: false, error }` with `error: LlmError`:
 
 | Code | Retryable | Description |
 |---|---|---|
-| `rate_limited` | yes | HTTP 429; locks the queue (`backoff_global`) until `retry-after` or backoff |
-| `timeout` | per adapter | Request timed out; locks the queue (`backoff_global`) when retryable |
-| `network` | yes | Network or connection failure (`backoff_global`) |
-| `http` | per adapter | HTTP error; retryable 5xx lock the queue (`backoff_global`), other retryable statuses use `retry_backoff`; each adapter's retryable statuses are listed under [Providers](#providers) |
+| `rate_limited` | yes | HTTP 429; locks the queue until `retry-after` or backoff |
+| `timeout` | per adapter | Request timed out; locks the queue when retryable |
+| `network` | yes | Network or connection failure; locks the queue |
+| `http` | per adapter | HTTP error; retryable 5xx lock the queue, other retryable statuses retry up to `maxRetries`; each adapter's retryable statuses are listed under [Providers](#providers) |
 | `aborted` | no | Call canceled via the caller's `AbortSignal`; canceled before dispatch, it books no tokens |
 | `blocked` | no | Output blocked by a provider safety or content filter; carries `output` |
 | `truncated` | no | Output token limit reached; carries `output` |

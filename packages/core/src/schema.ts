@@ -22,7 +22,7 @@ const SCHEMA_LIST_KEYS: ReadonlySet<string> = new Set(['anyOf', 'allOf', 'oneOf'
 /** Keys holding a name-to-sub-schema map. */
 const SCHEMA_MAP_KEYS: ReadonlySet<string> = new Set(['properties', '$defs', 'definitions']);
 
-/** Keys whose subtrees `toStrictSchema` copies without strict rules: strict rules would change their meaning. */
+/** Keys copied without strict rules by `toStrictSchema` (strict rules would alter semantics). */
 const NON_STRICT_KEYS: ReadonlySet<string> = new Set(['allOf', 'oneOf', 'not', 'prefixItems', 'additionalProperties']);
 
 /** Local definition ref like `#/$defs/<name>` or `#/definitions/<name>`. */
@@ -223,7 +223,7 @@ function resolveRef(ref: string, root: LlmJsonSchema): LlmJsonSchema | undefined
     return isPlainObject(target) ? target : undefined;
 }
 
-/** Finds mismatch in object properties, required fields, or additionalProperties. */
+/** Finds mismatch in object properties, required fields, or `additionalProperties`. */
 function findObjectMismatch(
     value: Record<string, unknown>,
     schema: LlmJsonSchema,
@@ -253,7 +253,7 @@ function findObjectMismatch(
     return undefined;
 }
 
-/** Gets declared property schema; ignores inherited Object.prototype properties. */
+/** Gets declared property schema; ignores inherited `Object.prototype` properties. */
 function ownProperty(properties: Record<string, LlmJsonSchema>, key: string): LlmJsonSchema | undefined {
     return Object.hasOwn(properties, key) ? properties[key] : undefined;
 }

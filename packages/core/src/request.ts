@@ -66,7 +66,7 @@ const DEFAULT_KEYS: ReadonlySet<string> = new Set([
     'stop',
 ]);
 
-/** Request fields that are no defaults, with where they go instead. */
+/** Request fields not allowed in defaults, mapped to where they belong. */
 const MOVED_DEFAULTS: Readonly<Record<string, string>> = {
     // biome-ignore lint/style/useNamingConvention: request field name
     web_search: "the model's capabilities.webSearch.default, or web_search per call",
@@ -91,10 +91,10 @@ export const REASONING_EFFORTS: readonly LlmReasoningEffort[] = [
     'max',
 ];
 
-/** Values of `reasoning_effort`. */
+/** Set of valid `reasoning_effort` values. */
 const EFFORTS: ReadonlySet<string> = new Set<string>(REASONING_EFFORTS);
 
-/** Members of `LlmMessage` by role; a role not listed is rejected. */
+/** Allowed `LlmMessage` keys by role; unlisted roles are rejected. */
 const MESSAGE_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
     ['system', new Set(['role', 'content'])],
     ['developer', new Set(['role', 'content'])],
@@ -112,20 +112,20 @@ const IMAGE_PART_KEYS: ReadonlySet<string> = new Set(['type', 'image_url']);
 /** Members of an image part's `image_url`. */
 const IMAGE_URL_KEYS: ReadonlySet<string> = new Set(['url', 'detail']);
 
-/** Members of an `LlmTool`, its `function`, an `LlmToolCall` and its `function`. */
+/** Allowed keys for tool declarations, tool calls, and named `tool_choice`. */
 const TOOL_KEYS: ReadonlySet<string> = new Set(['type', 'function']);
 const TOOL_FUNCTION_KEYS: ReadonlySet<string> = new Set(['name', 'description', 'parameters', 'strict']);
 const TOOL_CALL_KEYS: ReadonlySet<string> = new Set(['id', 'type', 'function', 'extra_content']);
 const TOOL_CALL_FUNCTION_KEYS: ReadonlySet<string> = new Set(['name', 'arguments']);
 const TOOL_CHOICE_FUNCTION_KEYS: ReadonlySet<string> = new Set(['name']);
 
-/** Values of a string `tool_choice`. */
+/** Valid string values for `tool_choice`. */
 const TOOL_CHOICES: ReadonlySet<string> = new Set(['auto', 'none', 'required']);
 
-/** Tool function name pattern: up to 64 letters, digits, _ and -. */
+/** Tool/schema name pattern: 1–64 letters, digits, `_`, or `-`. */
 const MATCH_FUNCTION_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 
-/** Members of `response_format` by type; a type not listed is rejected. */
+/** Allowed `response_format` keys by type; unlisted types are rejected. */
 const FORMAT_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
     ['text', new Set(['type'])],
     ['json_object', new Set(['type'])],
@@ -153,10 +153,10 @@ const SUB_SCHEMA_LIST_KEYS: ReadonlySet<string> = new Set(['anyOf', 'oneOf', 'al
 /** Schema keywords holding a name-to-sub-schema map. */
 const SUB_SCHEMA_MAP_KEYS: ReadonlySet<string> = new Set(['properties', 'patternProperties', '$defs', 'definitions']);
 
-/** Base64 data URL pattern of an image; at least one base64 character. */
+/** Image base64 data URL pattern (at least one base64 char). */
 const MATCH_IMAGE_DATA_URL = /^data:image\/[\w.+-]+;base64,[A-Za-z0-9+/]+={0,2}$/;
 
-/** Message fields that only one role takes. */
+/** Message fields restricted to a single role. */
 const MESSAGE_FIELD_ROLES: readonly [field: string, role: string][] = [
     ['tool_calls', 'assistant'],
     ['reasoning', 'assistant'],
@@ -195,7 +195,7 @@ export function validateRequest(request: unknown): asserts request is LlmRequest
 
 /**
  * Validates default configuration values.
- * @throws {TypeError} If option contains unsupported keys or invalid option values.
+ * @throws {TypeError} If value is not a plain object, has unsupported keys, or has invalid field values.
  */
 export function validateDefaults(defaults: unknown, option: string): asserts defaults is LlmDefaults {
     if (!isPlainObject(defaults)) {
@@ -215,8 +215,8 @@ export function validateDefaults(defaults: unknown, option: string): asserts def
  * **Merges layered defaults**: applies shared, provider, model, and request settings in priority order.
  *
  * - later layers override earlier ones
- * - folds `max_tokens` and `max_completion_tokens` into single limit
- * - deep-copies plain values, so result shares no objects or arrays with caller request or stored defaults
+ * - setting `max_tokens` or `max_completion_tokens` clears the other from earlier layers
+ * - deep-copies plain objects/arrays so result shares no references with inputs
  * @throws {TypeError} If a field contains a circular reference.
  */
 export function applyDefaults(request: LlmRequest, ...defaults: (LlmDefaults | undefined)[]): LlmRequest {
@@ -239,11 +239,12 @@ export function applyDefaults(request: LlmRequest, ...defaults: (LlmDefaults | u
 }
 
 /**
- * **Prepares request for target model**: validates and applies model capabilities.
+ * **Prepares request for target model**: checks capabilities and normalizes fields.
  *
- * - validates required capabilities (images, tools, web search, batch, reasoning)
- * - maps reasoning effort to supported model levels
- * - configures JSON mode, schema injection, or native format
+ * - folds `max_completion_tokens` into `max_tokens`; drops `tool_choice` without `tools`
+ * - applies capability defaults and checks support (images, tools, web search, batch, reasoning, JSON)
+ * - maps `reasoning_effort` to closest supported level
+ * - configures JSON output mode (prompt instruction, strict/cleaned `json_schema`, or `json_object`)
  */
 export function prepareRequest(
     request: LlmRequest,
@@ -326,7 +327,7 @@ export function prepareRequest(
 /**
  * **Maps reasoning effort**: finds closest supported level declared by model.
  *
- * - preserves requested level if supported
+ * - preserves requested level if supported (or `levels` omitted)
  * - falls back to nearest available non-none level (higher on tie)
  */
 export function mapEffort(
@@ -354,7 +355,7 @@ export function mapEffort(
 
 /**
  * Validates object keys against allowed set.
- * @throws {TypeError} If value is not an object or contains unsupported keys.
+ * @throws {TypeError} If value is not a plain object or contains unsupported keys.
  */
 export function checkKeys(value: unknown, allowed: ReadonlySet<string>, prefix: string): void {
     if (!isPlainObject(value)) {
@@ -387,7 +388,7 @@ export function copyPlain<T>(value: T, option = 'options'): T {
 /**
  * **Validates message structure, role, and content parts.**
  *
- * - keys per role; `tool_calls` and array `content` need at least one entry
+ * - checks role-specific keys, non-empty `tool_calls`/array `content`, and matching `tool_call_id`
  * - parts: text, or base64 data URL image (with optional `detail`) in user messages
  * @throws {TypeError} If message structure or content is invalid.
  */
@@ -499,7 +500,7 @@ function validateToolCall(call: unknown): void {
 }
 
 /**
- * **Validates tools and tool_choice**: checks declarations and function names.
+ * **Validates `tools` and `tool_choice`.**
  *
  * - `tools`: non-empty list of functions with unique names (up to 64 letters, digits, `_`, `-`)
  * - `tool_choice`: `auto`, `none`, `required`, or named function present in `tools`
@@ -558,7 +559,7 @@ function validateTools(fields: Record<string, unknown>): void {
     }
 }
 
-/** Parses JSON text; returns undefined on parse failure. */
+/** Parses JSON text; returns `undefined` on parse failure. */
 function parseJson(text: string): unknown {
     try {
         return JSON.parse(text);
@@ -568,7 +569,7 @@ function parseJson(text: string): unknown {
 }
 
 /**
- * Validates request and default fields (sampling parameters, stop sequences, format).
+ * Validates shared request/default fields, tools, and `response_format`.
  * @throws {TypeError} If any parameter value or combination is invalid.
  */
 function validateFields(fields: Record<string, unknown>, option: string): void {
@@ -643,7 +644,7 @@ function validateFields(fields: Record<string, unknown>, option: string): void {
  * - single sub-schema keys: `items` (or array of them, draft-07 tuple), `additionalProperties`, `not`, `contains`, `if`/`then`/`else`, `propertyNames`
  * - array keys: `anyOf`, `oneOf`, `allOf`, `prefixItems`; map keys: `properties`, `patternProperties`, `$defs`, `definitions`
  * - no circular references; same sub-schema reused in separate branches allowed
- * @throws {TypeError} If schema or one of these nodes is invalid, with the path of that node.
+ * @throws {TypeError} If schema or any nested sub-schema is malformed or cyclic (includes node path).
  */
 function validateSchemaShape(schema: unknown, option: string): void {
     if (!isPlainObject(schema)) {
@@ -742,7 +743,7 @@ function hasImage(message: LlmMessage): boolean {
     return Array.isArray(message.content) && message.content.some((part) => part.type === 'image_url');
 }
 
-/** Checks whether reasoning effort a is higher than b. */
+/** Checks whether reasoning effort `a` is higher than `b`. */
 function isHigher(a: LlmReasoningEffort, b: LlmReasoningEffort): boolean {
     return REASONING_EFFORTS.indexOf(a) > REASONING_EFFORTS.indexOf(b);
 }

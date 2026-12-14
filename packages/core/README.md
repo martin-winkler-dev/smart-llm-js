@@ -6,7 +6,7 @@
 [![Node.js](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fmartin-winkler-dev%2Fsmart-llm-js%2Fmain%2Fpackages%2Fcore%2Fpackage.json&query=%24.engines.node&label=Node.js&logo=nodedotjs&color=blue)](https://nodejs.org)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-Core coordinator for [smart-llm](https://github.com/martin-winkler-dev/smart-llm-js#readme): routes OpenAI-form requests to provider adapters by configured model name, with capability validation, JSON schema handling, and [smart-limit](https://www.npmjs.com/package/smart-limit) rate limits.
+Core coordinator for [smart-llm](https://github.com/martin-winkler-dev/smart-llm-js#readme): routes OpenAI-form requests to provider adapters by configured model name, with capability validation, JSON schema handling, pull workers (`createLlmWorker`), and [smart-limit](https://www.npmjs.com/package/smart-limit) rate limits.
 
 ## Install
 
@@ -68,8 +68,8 @@ const vision = await llm.flash([{ type: 'text', text: 'What is this?' }, photo],
   - `input`: a `string`, `LlmContentPart[]` (text and images as one `user` message), or `LlmMessage[]`
   - `options`: any request field except `model` and `messages`, plus `signal` and `extra`; `undefined` keeps defaults
 - **Reserved names**: `generate`, `embed`, `models`, `listModels`, `then`, `toJSON`, `__proto__`, and `Object.prototype` keys cannot be model names (`createLlm` throws `TypeError`). Non-identifier names work with bracket notation (`llm['flash-think']`).
-- **Results**: `createLlm`, `imagePart`, and `imageFromFile` throw `TypeError` on invalid input (`imageFromFile` also rejects on filesystem errors). `generate`, `embed`, `listModels`, and `llm.<name>()` never throw or reject; they return `{ ok: true, data }` or `{ ok: false, error }`.
-- **Strict validation**: unknown keys in config, requests, messages (including OpenAI's `name` and `refusal` or DeepSeek's `prefix`), content parts, `image_url`, `tools`, `response_format`, `embed` requests/inputs/options, `listModels` options, and circular references fail (`TypeError` in `createLlm`, `invalid_request` per call). `extra` objects reject own `'__proto__'` properties (`TypeError` in `createLlm`, `invalid_request` per call). Send provider-specific fields through the adapter (e.g. `extra` or `mapBody` in `@smart-llm/openai-compatible`).
+- **Results**: `createLlm`, `createLlmWorker`, `imagePart`, and `imageFromFile` throw `TypeError` on invalid input (`imageFromFile` also rejects on filesystem errors). `generate`, `embed`, `listModels`, and `llm.<name>()` never throw or reject; they return `{ ok: true, data }` or `{ ok: false, error }`.
+- **Strict validation**: unknown keys in config, worker options, requests, messages (including OpenAI's `name` and `refusal` or DeepSeek's `prefix`), content parts, `image_url`, `tools`, `response_format`, `embed` requests/inputs/options, `listModels` options, and circular references fail (`TypeError` in `createLlm`/`createLlmWorker`, `invalid_request` per call/job). `extra` objects reject own `'__proto__'` properties (`TypeError` at setup, `invalid_request` per call/job). Send provider-specific fields through the adapter (e.g. `extra` or `mapBody` in `@smart-llm/openai-compatible`).
 
 ## Configuration
 
@@ -108,6 +108,47 @@ Sampling defaults (`temperature`, `top_p`, `max_tokens` / `max_completion_tokens
 - **Wait limit**: when a wait or lock exceeds `maxWaitMs`, every waiting call in the queue (including the probe) fails with `limiter` (`limiterCode: 'MAX_WAIT_EXCEEDED'`, `retryable: false`); calls that already ran an attempt keep their last provider error as `cause` and in `message`.
 - **Token estimate**: `charsPerToken` (global, provider, or model; default `4`) sets the booked estimate. `generate` books `Math.ceil(characters / charsPerToken) + (images * 1_000) + (max_tokens ?? 1_000)` and settles to `inputTokens + outputTokens + reasoningTokens` when usage is reported (`null` counts as `0`); `rate_limited` errors without usage refund to `0`, other errors without usage keep the estimate. `embed` books `Math.ceil(characters / charsPerToken)` per chunk and settles to `usage.inputTokens`.
 - **Batch queue**: `batch: true` calls are bounded only by `modelLimits.concurrency` and `limiterOptions`, skipping token booking, `sharedLimits`, non-concurrency `modelLimits`, and queue locks; every retryable error counts against `maxRetries`.
+
+### Pull Workers (`createLlmWorker`)
+
+`createLlmWorker(llm, options)` binds a pull-based worker to a configured `llm` model, sharing its live `sharedLimits`, `modelLimits`, concurrency limits, defaults, and capabilities:
+
+```ts
+import { createLlmWorker } from '@smart-llm/core';
+
+const worker = createLlmWorker(llm, {
+    model: 'flash', // or kind: 'embed'
+    fetchJob: async () => {
+        const row = await db.claimNextFor('flash');
+        return row ? { job: row, input: row.messages } : null;
+    },
+    onJobDone: async (job, result, info) => {
+        if (result.ok) await db.markDone(job.id, result.data);
+        else if (info.status === 'released') await db.requeue(job.id);
+        else await db.markFailed(job.id, result.error);
+    },
+});
+
+const summary = await worker.drain(); // one-shot until empty
+// or daemon: worker.start() / worker.wake() / worker.whenIdle() / worker.isIdle() / worker.stop({ abort? })
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `model` | *required* | Configured model name on `llm` |
+| `kind` | `'generate'` | `'generate'` or `'embed'` (requires `capabilities.embeddings`) |
+| `fetchJob` | *required* | Serialized pull callback; returns `{ job, input, options? }` (generate), `{ job, input, task?, dimensions? }` (embed), or `null`/`undefined`; throwing halts with `FETCH_FAILED` |
+| `onJobDone` | `undefined` | Awaited `(job, result, info)`; holds worker slot until settled |
+| `concurrency` | model/provider cap, else `5` | Max in-flight jobs (integer `>= 1`), capped at `min(concurrency, modelLimits.concurrency, sharedLimits.concurrency)` |
+| `maxBufferSize` | `effectiveConcurrency + 1` | Max buffered unstarted/retrying jobs (integer `>= 1` or `Infinity`); use `1` for strict single-item buffering |
+| `limiterOptions` | `createLlm` options | Merged over top-level `limiterOptions` (`undefined` keeps base value) |
+| `timeoutMs` | disabled | Per-HTTP-attempt timeout in ms (`> 0`, at most `2_147_483_647`); `false`, `0`, `Infinity`, or `undefined` disables |
+| `defaults`, `extra` | `undefined` | Generate only; layered over model defaults/extra and below per-job `options` |
+
+- **Lifecycle**: `drain({ force? })` runs until empty; `start({ force? })` stays alive across empty periods until `stop({ abort? })`; `wake()` re-polls and returns `LlmWorkerStatus`; `whenIdle()` / `isIdle()` track idle state; `getStatus()` returns `{ state, mode, inFlight, finishing, buffered, lockedUntil, lastStoppedBy, totals }` (`totals` keeps cumulative counts of the current or last run, even after `FETCH_FAILED`). `drain()`, `start()`, and `stop()` return `Result<LlmWorkerSummary, LimiterError>` (`{ done, failed, released, stoppedBy }`; `@smart-llm/core` re-exports `LimiterError` and `LimiterErrorCode`: `FETCH_FAILED`, `ALREADY_RUNNING`, `MAX_WAIT_EXCEEDED`, `BUCKET_FAILED`). Never `await worker.stop()` inside any worker callback — use `void worker.stop()`.
+- **Slots & locks**: `fetchJob()` is serialized and skipped during worker backoff locks. The worker's own slot is held until `await onJobDone()` settles, while shared `modelLimits`/`sharedLimits` concurrency releases on HTTP completion. Rate, token, and concurrency limits are shared with `llm`; backoff locks are per-worker. Pass `{ force: true }` to `drain()` or `start()` to clear a persisted lock after `max_wait_exceeded`.
+- **Timeouts & validation**: `timeoutMs` locks the worker on expiry and fails a job after `maxRetries + 1` own timeouts (same cap as adapter-reported timeouts); keep `(maxRetries + 1) × timeoutMs` well below `maxWaitMs` or the run halts with `max_wait_exceeded` and releases the job first. Generate jobs reject per-job `signal` and `batch: true` (model `batch.default` is disabled); embed jobs above `maxInputs` fail rather than splitting. Invalid job payloads fail with `status: 'failed'`, `reason: 'error'` (never `'released'`, even during `stop()`).
+- **Hooks & metadata**: `onJobDone` receives `{ status: 'done' | 'failed' | 'released', reason: 'completed' | 'error' | 'stopped' | 'aborted' | 'max_wait_exceeded' | 'cost_exceeds_limit', attempts, waitMs, attemptMs }`. Awaited hooks: `onJobDone`, `onAttempt` (`{ attempt, durationMs, willRetry, error? }`), `onBackoff` (`{ lockedUntil, waitMs, error }`, `waitMs > 0`), `onIdle` (daemon only), `onHalt` (fires on `FETCH_FAILED`, `BUCKET_FAILED`, or `max_wait_exceeded`, never on `stop()`; delay/backoff before restarting, with `{ force: true }` after `max_wait_exceeded`). Non-awaited: `onError` (`(error, { source, job? })`).
 
 ### Capabilities
 
@@ -217,6 +258,7 @@ Custom adapters implement `LlmProvider`:
 - Client: `Llm`, `LlmModel`, `LlmModelNames`, `LlmModelCall`, `LlmModelInput`, `LlmModelOptions`, `LlmCallOptions`, `LlmReservedName`, `LlmModelInfo`.
 - Requests: `LlmRequest`, `LlmMessage`, `LlmRole`, `LlmContentPart`, `LlmTextPart`, `LlmImagePart`, `LlmTool`, `LlmToolCall`, `LlmToolChoice`, `LlmResponseFormat`, `LlmJsonSchema`, `LlmEmbedRequest`, `LlmEmbedInput`, `LlmEmbedTask`.
 - Results: `Result`, `LlmOutput`, `LlmAnswer`, `LlmUsage`, `LlmSettings`, `LlmSource`, `LlmEmbedOutput`, `LlmError`, `LlmErrorCode`.
+- Pull worker: `LlmWorker`, `LlmWorkerKind`, `LlmWorkerState`, `LlmWorkerMode`, `LlmWorkerStopReason`, `LlmWorkerJobStatus`, `LlmWorkerDoneReason`, `LlmWorkerCallOptions`, `LlmGenerateWorkerJob`, `LlmEmbedWorkerJob`, `LlmWorkerJobInfo`, `LlmWorkerAttemptInfo`, `LlmWorkerBackoffInfo`, `LlmWorkerErrorSource`, `LlmWorkerErrorContext`, `LlmWorkerStatus`, `LlmWorkerSummary`, `LlmWorkerCommonOptions`, `LlmGenerateWorkerOptions`, `LlmEmbedWorkerOptions`, `LlmWorkerOptions`, `LimiterError`, `LimiterErrorCode`.
 - Adapter contract: `LlmProvider`, `LlmProviderSupport`, `LlmProviderRequest`, `LlmProviderOutput`, `LlmProviderError`, `LlmProviderEmbedRequest`, `LlmProviderEmbedOutput`.
 
 ## License

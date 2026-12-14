@@ -16,7 +16,7 @@ import { isPlainObject } from './request.js';
 // --- 1. Constants
 // -------------------------------------------------------------------
 
-/** Stop reasons of completed usable answer (`null` too). */
+/** Stop reasons for completed usable answers (`null` also accepted). */
 const DONE_REASONS: ReadonlySet<string> = new Set(['end_turn', 'stop_sequence']);
 
 /** Retryable HTTP status codes below 500. */
@@ -33,15 +33,15 @@ const MIN_SERVER_ERROR_STATUS = 500;
 // -------------------------------------------------------------------
 
 /**
- * **Reads Messages API answer into provider output or stop reason error**.
+ * **Reads Messages API answer into provider output or stop-reason error.**
  *
- * - `text`: all text blocks; `reasoning`: non-empty thinking texts joined by blank line
+ * - `text`: concatenated text blocks; `reasoning`: non-empty thinking texts joined by blank line
  * - `toolCalls`: `tool_use` blocks; first call carries all raw content blocks in `extra_content.anthropic.content`
- * - `sources`: web search citations, else web search results (deduped by url)
+ * - `sources`: web search citations, else web search results (deduped by URL)
  * - `usage`: input includes cache tokens; output excludes thinking tokens
- * - failures (`truncated`, `blocked`, `unexpected`) carry answer as `output`
+ * - failures (`truncated`, `blocked`, `unexpected`) attach answer as `output`
  * - no message object with `content` array of objects (e.g. proxy page, empty 2xx) → retryable `unexpected`
- * - `tool_use` input not plain object → retryable `unexpected`
+ * - non-object `tool_use` input → retryable `unexpected`
  */
 export function readMessage(
     message: Anthropic.Message,
@@ -114,12 +114,12 @@ export function readMessage(
 }
 
 /**
- * **Maps thrown SDK or other error to provider error**.
+ * **Maps thrown SDK or other error to provider error.**
  *
  * - user abort or aborted `signal` → `aborted`; connection timeout → `timeout`; connection error → `network`
  * - API error with status → `HTTP <status>: <api message>`; 429 `rate_limited`; 408, 409, >= 500 retryable `http`
- * - `retryAfterMs` from `retry-after-ms` or `retry-after` header
- * - other SDK errors and TypeError → `invalid_request`; anything else → `unexpected`
+ * - `retryAfterMs` parsed from `retry-after-ms` or `retry-after` header
+ * - other SDK errors and `TypeError` → `invalid_request`; anything else → `unexpected`
  */
 export function toProviderError(error: unknown, signal?: AbortSignal): LlmProviderError {
     const message = error instanceof Error ? error.message : String(error);
@@ -191,7 +191,7 @@ function readToolCalls(blocks: readonly Anthropic.ContentBlock[]): LlmToolCall[]
     return calls;
 }
 
-/** Reads web sources from text citations, else from web search results; deduped by url. */
+/** Reads web sources from text citations, else web search results; deduped by URL. */
 function readSources(blocks: readonly Anthropic.ContentBlock[]): LlmSource[] {
     const cited: LlmSource[] = [];
     const found: LlmSource[] = [];

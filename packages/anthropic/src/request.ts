@@ -21,10 +21,10 @@ import type { AnthropicExtra } from './index.js';
 // --- 1. Types
 // -------------------------------------------------------------------
 
-/** User or assistant turn of Messages API. */
+/** User or assistant turn in Messages API. */
 type Turn = Anthropic.UserMessageParam | Anthropic.AssistantMessageParam;
 
-/** Reasoning settings of Messages params. */
+/** Reasoning settings for Messages params. */
 type Reasoning = { thinking?: Anthropic.ThinkingConfigParam; effort?: NonNullable<Anthropic.OutputConfig['effort']> };
 
 /** Image media type accepted by Anthropic. */
@@ -43,7 +43,7 @@ const IMAGE_MEDIA_TYPES: ReadonlySet<string> = new Set(['image/jpeg', 'image/png
 /** Base64 data URL: media type (1) and data (2). */
 const MATCH_DATA_URL = /^data:([^;,]+);base64,(.*)$/s;
 
-/** Block types of thinking, replayed only within current tool loop. */
+/** Thinking block types, replayed only within current tool loop. */
 const THINKING_TYPES: ReadonlySet<string> = new Set(['thinking', 'redacted_thinking']);
 
 /** JSON schema keywords holding maps of named subschemas. */
@@ -66,13 +66,13 @@ const SUPPORTED_STRING_FORMATS: ReadonlySet<string> = new Set([
     'uuid',
 ]);
 
-/** Error of strict schema node without type (same text as SDK `transformJSONSchema`). */
+/** Error for strict schema node without type (matches SDK `transformJSONSchema`). */
 const MISSING_TYPE = 'JSON schema must have a type defined if anyOf/oneOf/allOf are not used';
 
-/** Error of boolean sub-schema (`true`/`false`), not expressible in strict subset. */
+/** Error for boolean sub-schema (`true`/`false`), unsupported in strict subset. */
 const UNSUPPORTED_BOOLEAN = 'boolean schemas (true/false) are not supported in Anthropic strict mode';
 
-/** Error of draft-07 tuple `items` (array of schemas). */
+/** Error for draft-07 tuple `items` (array of schemas). */
 const UNSUPPORTED_TUPLE = 'tuple items (array of schemas) are not supported in Anthropic strict mode';
 
 // -------------------------------------------------------------------
@@ -80,13 +80,13 @@ const UNSUPPORTED_TUPLE = 'tuple items (array of schemas) are not supported in A
 // -------------------------------------------------------------------
 
 /**
- * **Builds Messages API params from provider request**.
+ * **Builds Messages API params from provider request.**
  *
  * - hoists all system/developer messages into `system`; merges consecutive same-role turns
- * - replays assistant tool turns verbatim from raw content; thinking only within current tool loop (after last user turn without `tool_result`)
- * - maps tools, web search, tool choice, stop, reasoning effort and JSON schema (strict schemas via own transform)
+ * - replays assistant tool turns verbatim from raw content; thinking kept only in current tool loop (after last user turn without `tool_result`)
+ * - maps tools, web search, tool choice, stop sequences, reasoning effort, and JSON schema (strict schemas via own transform)
  * - `invalid_request`: user turn without content, unconvertible or non-object root schema, non-object tool call arguments
- * - drops temperature, top_p and seed (rejected by API version 2026-10-21)
+ * - drops `temperature`, `top_p`, and `seed` (rejected by API version 2026-10-21)
  * - deep-merges `extra.params` last (`null` deletes key)
  */
 export function toMessageParams(
@@ -163,7 +163,7 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
 }
 
 /**
- * **Deep-merges `patch` over `base`** without mutating either.
+ * **Deep-merges `patch` over `base`**: without mutating either.
  *
  * - plain objects merged recursively; arrays and other values replace
  * - `undefined` values skipped; `__proto__` keys ignored
@@ -227,7 +227,7 @@ function toTextBlocks(content: string | readonly LlmContentPart[] | null): Anthr
     );
 }
 
-/** Maps non-system messages to turns, merging consecutive same-role turns; user turn without content fails. */
+/** Maps non-system messages to turns, merging consecutive same-role turns; fails on empty user turn. */
 function toTurns(messages: readonly LlmMessage[]): Result<Turn[], LlmProviderError> {
     const turns: Turn[] = [];
     for (const message of messages) {
@@ -256,7 +256,7 @@ function toTurns(messages: readonly LlmMessage[]): Result<Turn[], LlmProviderErr
     return { ok: true, data: turns };
 }
 
-/** Appends turn, or merges it into previous turn of same role; merged user turn starts with its `tool_result` blocks. */
+/** Appends turn or merges into previous same-role turn; merged user turns place `tool_result` blocks first. */
 function pushTurn(turns: Turn[], turn: Turn): void {
     const last = turns.at(-1);
     if (last === undefined || last.role !== turn.role) {
@@ -275,7 +275,7 @@ function isToolResult(block: Anthropic.ContentBlockParam): boolean {
     return block.type === 'tool_result';
 }
 
-/** Strips thinking blocks of assistant turns before current tool loop (last user turn without `tool_result`). */
+/** Strips thinking blocks from assistant turns before current tool loop (last user turn without `tool_result`). */
 function stripEarlierThinking(turns: Turn[]): void {
     const loopStart = turns.findLastIndex((turn) => turn.role === 'user' && !toBlocks(turn.content).some(isToolResult));
     for (const turn of turns.slice(0, Math.max(loopStart, 0))) {
@@ -285,7 +285,7 @@ function stripEarlierThinking(turns: Turn[]): void {
     }
 }
 
-/** Converts turn content to blocks (string becomes text block; empty string none). */
+/** Converts turn content to blocks (non-empty string → text block; empty string → none). */
 function toBlocks(content: Anthropic.MessageContentParam): Anthropic.ContentBlockParam[] {
     if (typeof content !== 'string') {
         return content;
@@ -326,13 +326,13 @@ function toUserContent(
 }
 
 /**
- * **Maps assistant message to content**: undefined when nothing to send.
+ * **Maps assistant message to content**: returns `undefined` when nothing to send.
  *
- * - raw content of first tool call (`tool_use` ids equal call ids): sent verbatim in original order, minus empty texts
- * - thinking blocks of raw content stripped later outside current tool loop (see `stripEarlierThinking`)
- * - otherwise rebuilt: non-empty texts + `tool_use` per call (no thinking)
- * - only non-empty string and nothing else → string content
- * - `reasoning` never sent (has no signature)
+ * - raw content of first tool call (when `tool_use` IDs match call IDs): sent verbatim in original order, minus empty texts
+ * - thinking blocks in raw content stripped later outside current tool loop (see `stripEarlierThinking`)
+ * - fallback: non-empty texts + `tool_use` per call (no thinking)
+ * - only non-empty string and no tool calls → string content
+ * - `reasoning` never sent (lacks signature)
  */
 function toAssistantContent(
     content: string | readonly LlmTextPart[] | null,
@@ -357,10 +357,10 @@ function toAssistantContent(
 }
 
 /**
- * **Reads raw content blocks** from first tool call's `extra_content.anthropic.content`.
+ * **Reads raw content blocks**: from first tool call's `extra_content.anthropic.content`.
  *
- * - every entry must be plain object with string `type`
- * - `tool_use` ids must equal tool call ids (same set and count); else undefined (rebuild fallback)
+ * - every entry must be a plain object with string `type`
+ * - `tool_use` IDs must match tool call IDs (same set and count); else `undefined` (rebuild fallback)
  */
 function readRawContent(calls: readonly LlmToolCall[]): Anthropic.ContentBlockParam[] | undefined {
     const anthropic = calls[0]?.extra_content?.anthropic;
@@ -393,7 +393,7 @@ function parseArguments(call: LlmToolCall): Result<Record<string, unknown>, LlmP
     return { ok: true, data: parsed };
 }
 
-/** Maps tool message to `tool_result` block; empty texts skipped, no `content` when nothing left. */
+/** Maps tool message to `tool_result` block; skips empty texts and omits `content` when empty. */
 function toToolResult(toolUseId: string, content: string | readonly LlmTextPart[]): Anthropic.ToolResultBlockParam {
     const blocks = toTextBlocks(content);
     return {
@@ -428,7 +428,7 @@ function toTools(request: LlmProviderRequest, extra: AnthropicExtra): Result<Ant
 }
 
 /**
- * **Maps tool parameters to input schema** without mutating them.
+ * **Maps tool parameters to input schema**: without mutating input.
  *
  * - missing → `{ type: 'object', properties: {} }`; root checked by `toObjectSchema`
  * - `strict`: converted by own transform (see `toStrictSchema`)
@@ -442,7 +442,7 @@ function toInputSchema(
     return root.ok && strict ? toStrictSchema(root.data, `tool ${name}`) : root;
 }
 
-/** Checks root schema is object schema: missing `type` → `object`, other `type` → `invalid_request`. */
+/** Ensures root schema is an object schema: missing `type` → `object`, other `type` → `invalid_request`. */
 function toObjectSchema(schema: LlmJsonSchema, subject: string): Result<ObjectSchema, LlmProviderError> {
     const type = schema.type ?? 'object';
     if (type !== 'object') {
@@ -463,10 +463,10 @@ function toToolChoice(choice: LlmToolChoice): Anthropic.ToolChoice {
 }
 
 /**
- * **Maps reasoning effort to thinking config and output effort**.
+ * **Maps reasoning effort to thinking config and output effort.**
  *
- * - `none`: by `extra.thinkingOff` (`disabled` default, `between_tools`, `omit`)
- * - `extra.thinkingBudgets`: manual `enabled` thinking with budget below max_tokens; no output effort
+ * - `none`: controlled by `extra.thinkingOff` (`disabled` default, `between_tools`, or `omit`)
+ * - `extra.thinkingBudgets`: manual `enabled` thinking with budget below `max_tokens`; no output effort
  * - otherwise: `adaptive` thinking + output effort (`minimal` → `low`)
  */
 function toReasoning(
@@ -502,10 +502,10 @@ function toReasoning(
 }
 
 /**
- * **Converts object root schema to Anthropic strict subset** via `toStrictNode` (works on deep copy).
+ * **Converts object root schema to Anthropic strict subset**: works on deep copy via `toStrictNode`.
  *
- * - root `type: 'object'` set after transform (dropped next to root `anyOf`/`allOf`/`$ref`); no object rules beside them
- * - node `toStrictNode` rejects or non-JSON value → `invalid_request`
+ * - sets root `type: 'object'` after transform (dropped beside root `anyOf`/`allOf`/`$ref`); no object rules beside them
+ * - node rejected by `toStrictNode` or non-JSON value → `invalid_request`
  * - open or map objects (`additionalProperties` other than `false`) → `invalid_request` (transform would close them silently)
  */
 function toStrictSchema(schema: ObjectSchema, label: string): Result<ObjectSchema, LlmProviderError> {
@@ -589,6 +589,7 @@ function toStrictNode(node: unknown): Record<string, unknown> {
  * - `string`: supported `format` kept
  * - `array`: `items` transformed, `minItems` kept when `0` or `1`
  * - keywords not kept stay in `node` (moved into `description` later)
+ * @throws {Error} If `items` is a tuple array or a nested schema node is invalid.
  */
 function applyTypeRules(node: Record<string, unknown>, strict: Record<string, unknown>, types: unknown[]): void {
     if (types.includes('object')) {
@@ -617,7 +618,7 @@ function applyTypeRules(node: Record<string, unknown>, strict: Record<string, un
     }
 }
 
-/** Transforms each schema of named schema map. */
+/** Transforms each schema in named schema map. */
 function toStrictMap(map: unknown): Record<string, unknown> {
     return Object.fromEntries(
         Object.entries(map as Record<string, unknown>).map(([name, node]) => [name, toStrictNode(node)]),

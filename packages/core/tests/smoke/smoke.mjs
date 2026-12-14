@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import * as pkg from '@smart-llm/core';
 
 assert.equal(typeof pkg.createLlm, 'function');
+assert.equal(typeof pkg.createLlmWorker, 'function');
 assert.equal(typeof pkg.imageFromFile, 'function');
 assert.equal(typeof pkg.imagePart, 'function');
 assert.equal(typeof pkg.assistantMessage, 'function');

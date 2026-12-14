@@ -10,7 +10,7 @@ import { readMessage, toProviderError } from './response.js';
 // --- 1. Types
 // -------------------------------------------------------------------
 
-/** Result outcome of batch call. */
+/** Batch call result. */
 type CallResult = Result<LlmProviderOutput, LlmProviderError>;
 
 /** In-flight batch call awaiting settlement. */
@@ -24,7 +24,7 @@ type Call = {
     leave?: () => void;
 };
 
-/** Batch calls collected within collection window. */
+/** Calls queued in one collection window. */
 type Group = { calls: Call[]; timer: ReturnType<typeof setTimeout> };
 
 /** Submitted batch tracking open calls and polling state. */
@@ -34,7 +34,7 @@ type Job = {
     done: boolean;
     submittedAt?: number;
     timer?: ReturnType<typeof setTimeout>;
-    /** Consecutive results downloads failed by stream drop or unparsable content. */
+    /** Consecutive stream-drop or parse failures during results download. */
     resultsFailures: number;
 };
 
@@ -60,13 +60,13 @@ const MAX_BATCH_REQUESTS = 100_000;
 /** Maximum JSON bytes per message batch (below 256 MB API limit). */
 const MAX_BATCH_BYTES = 250_000_000;
 
-/** Consecutive stream/parse failures of results download before giving up. */
+/** Consecutive results-download stream/parse failures before giving up. */
 const MAX_RESULTS_FAILURES = 3;
 
 /** Milliseconds per hour. */
 const MS_PER_HOUR = 3_600_000;
 
-/** Errored result types worth retrying. */
+/** Retryable errored batch result types. */
 const RETRYABLE_ERROR_TYPES: ReadonlySet<string> = new Set(['overloaded_error', 'api_error', 'timeout_error']);
 
 /** HTTP status per errored result type. */
@@ -87,7 +87,7 @@ const ERROR_TYPE_STATUSES: ReadonlyMap<string, number> = new Map([
 // -------------------------------------------------------------------
 
 /**
- * **Manages Message Batches collection and polling lifecycle**.
+ * **Manages Message Batches collection and polling lifecycle.**
  *
  * - one collection window for all models (batches may mix models); first call starts `waitSec` timer
  * - flushes into batches of at most 100,000 requests and ~250 MB JSON
@@ -99,7 +99,7 @@ export function createBatchCalls(client: Anthropic, waitSec: number, timeoutMs: 
     let group: Group | undefined;
     let nextKey = 1;
 
-    /** Submits collected calls (several batches when over request or byte limit). */
+    /** Submits collected calls, splitting when over request or byte limit. */
     function flush(flushed: Group): void {
         if (group === flushed) {
             group = undefined;
@@ -143,7 +143,7 @@ export function createBatchCalls(client: Anthropic, waitSec: number, timeoutMs: 
         }
     }
 
-    /** Polls batch after batchTiming.pollMs (or retryAfterMs); cancels with timeout after maxPollMs. */
+    /** Polls batch after `batchTiming.pollMs` (or `retryAfterMs`); cancels with timeout after `maxPollMs`. */
     function schedulePoll(job: Job, retryAfterMs = 0): void {
         const leftMs = batchTiming.maxPollMs - (Date.now() - (job.submittedAt ?? 0));
         if (leftMs <= 0) {
@@ -161,7 +161,7 @@ export function createBatchCalls(client: Anthropic, waitSec: number, timeoutMs: 
         );
     }
 
-    /** One poll; reads results of ended batch (none without `results_url`: `unexpected`), else polls again. */
+    /** Polls batch once; reads results when `ended` (missing `results_url` → `unexpected`), else reschedules. */
     async function poll(job: Job): Promise<void> {
         if (job.done) {
             return;
@@ -201,11 +201,11 @@ export function createBatchCalls(client: Anthropic, waitSec: number, timeoutMs: 
     }
 
     /**
-     * **Downloads results of ended batch by `custom_id`**.
+     * **Downloads results of ended batch by `custom_id`.**
      *
      * - stream drop or unparsable JSONL line → retryable `network` (polling continues)
-     * - `MAX_RESULTS_FAILURES` such failures in a row → non-retryable `unexpected`
-     * - HTTP and connection errors mapped as usual
+     * - `MAX_RESULTS_FAILURES` consecutive failures → non-retryable `unexpected`
+     * - HTTP and connection errors mapped normally
      */
     async function readResults(
         job: Job,
@@ -236,7 +236,7 @@ export function createBatchCalls(client: Anthropic, waitSec: number, timeoutMs: 
         }
     }
 
-    /** Settles every open call of job and ends its polling; unreadable result → `unexpected` for that call only. */
+    /** Settles all open calls of job and stops polling; unreadable result → `unexpected` for that call only. */
     function finish(job: Job, resultOf: (call: Call) => CallResult): void {
         job.done = true;
         clearTimeout(job.timer);
@@ -252,7 +252,7 @@ export function createBatchCalls(client: Anthropic, waitSec: number, timeoutMs: 
         }
     }
 
-    /** After abort: job whose calls are all settled stops polling and gets canceled. */
+    /** On call abort: stops polling and cancels job if all calls are settled. */
     function onCallLeft(job: Job): void {
         if (job.done || [...job.calls.values()].some((call) => !call.settled)) {
             return;
@@ -367,11 +367,11 @@ function toCallResult(result: Anthropic.Messages.MessageBatchResult | undefined,
 }
 
 /**
- * **Maps errored batch result to provider error**.
+ * **Maps errored batch result to provider error.**
  *
- * - `status` per error type (e.g. 400, 401, 529); none for unknown types
+ * - `status` per error type (e.g. 400, 401, 529); omitted for unknown types
  * - `rate_limit_error` → `rate_limited`; others → `http`
- * - `overloaded_error`, `api_error`, `timeout_error`, `rate_limit_error` retryable
+ * - retryable: `overloaded_error`, `api_error`, `timeout_error`, `rate_limit_error`
  */
 function toErroredResultError(
     response: Anthropic.Messages.MessageBatchErroredResult['error'] | undefined,

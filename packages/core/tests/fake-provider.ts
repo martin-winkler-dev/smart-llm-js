@@ -27,7 +27,7 @@ export type FakeProvider = LlmProvider & { calls: FakeCall[]; reply(...replies: 
 // --- 2. Constants
 // -------------------------------------------------------------------
 
-/** Full provider capabilities support with native JSON mode. */
+/** Full generation capabilities with native JSON mode. */
 export const FULL_SUPPORT: LlmProviderSupport = {
     images: true,
     tools: true,
@@ -55,12 +55,12 @@ export function answer(text: string): FakeReply {
     });
 }
 
-/** Creates fake error reply with specified error. */
+/** Creates fake error reply. */
 export function failure(error: LlmProviderError): FakeReply {
     return () => ({ ok: false, error });
 }
 
-/** Creates fake provider for tests with configurable capability support. */
+/** Creates fake provider with configurable capability support. */
 export function createFakeProvider(name = 'fake', supports: LlmProviderSupport = FULL_SUPPORT): FakeProvider {
     let replies: FakeReply[] = [answer('ok')];
     const calls: FakeCall[] = [];

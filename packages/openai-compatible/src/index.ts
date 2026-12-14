@@ -22,8 +22,9 @@ import type {
 // -------------------------------------------------------------------
 
 /**
- * **OpenAI-compatible provider options** (`/chat/completions` endpoint).
+ * **OpenAI-compatible provider options**: for `/chat/completions` endpoints.
  *
+ * - `name`: provider identifier
  * - `baseUrl`: API endpoint URL (e.g. `https://api.groq.com/openai/v1`)
  * - `apiKey`: optional API bearer token
  * - `headers`: optional additional request headers
@@ -80,7 +81,7 @@ const MIN_SERVER_ERROR_STATUS = 500;
 /** HTTP status code for rate limiting. */
 const RATE_LIMITED_STATUS = 429;
 
-/** Trailing slashes pattern. */
+/** Matches trailing slashes. */
 const MATCH_TRAILING_SLASHES = /\/+$/;
 
 // -------------------------------------------------------------------
@@ -88,15 +89,15 @@ const MATCH_TRAILING_SLASHES = /\/+$/;
 // -------------------------------------------------------------------
 
 /**
- * **Provider adapter for any OpenAI-compatible chat completion API**.
+ * **Provider adapter for OpenAI-compatible chat completion APIs.**
  *
  * - formats request payload with mapped token limit and reasoning message fields
  * - normalizes response tool calls, generating missing IDs and serializing arguments
  * - handles retryable status codes and extracts `retry-after` header delays
- * - maps finish reasons to error codes (`length` -> `truncated`, `content_filter` -> `blocked`)
+ * - maps finish reasons to error codes (`length` → `truncated`, `content_filter` → `blocked`)
  * - deducts reasoning tokens from total completion tokens in reported usage
  * - executes batch `/embeddings` requests and sorts vectors by input index
- * - captures failures into structured `LlmError` results without throwing
+ * - captures failures as structured `LlmError` results without throwing
  * - snapshots `options` at creation; later mutations have no effect
  */
 export function createOpenAiCompatibleProvider(options: OpenAiCompatibleOptions): LlmProvider {
@@ -221,10 +222,11 @@ export function statusError(status: number, message: string, retryAfter: string 
 }
 
 /**
- * **Performs HTTP request and parses JSON response**.
+ * **Performs HTTP request and parses JSON response.**
  *
  * - returns parsed JSON data on 2xx responses
  * - maps HTTP status codes, network errors, timeouts, and aborts to `LlmError`
+ * - maps Groq `json_validate_failed` → `invalid_json` (with `failed_generation`) and `tool_use_failed` as retryable
  */
 export async function fetchJson(
     fetcher: typeof fetch,

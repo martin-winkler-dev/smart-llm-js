@@ -31,7 +31,7 @@ import {
 /** Gemini configuration type for smart-genai. */
 type GenaiConfig = NonNullable<GenaiCallOptions['config']>;
 
-/** Options of `createGeminiProvider`: smart-genai client options without `defaults` (set in `createLlm`). */
+/** Options for `createGeminiProvider`: smart-genai client options without `defaults` (set in `createLlm`). */
 export type GeminiOptions = Omit<GenaiClientOptions, 'defaults'>;
 
 /** Gemini extra options (provider, model, or call `extra`): smart-genai `config`, merged per top-level field. */
@@ -72,14 +72,14 @@ export { GEMINI_API_KEY_ENV } from 'smart-genai';
 // -------------------------------------------------------------------
 
 /**
- * **Provider adapter for Gemini API** via smart-genai (Developer API or Vertex AI).
+ * **Provider adapter for Gemini API**: via smart-genai (Developer API or Vertex AI).
  *
  * - supports images, tools, web search, reasoning, batch calls, native JSON, and embeddings
  * - forwards `extra.config` to smart-genai configuration
  * - strips assistant reasoning history before sending
- * - embeds up to 100 texts per call mapping tasks to Gemini task types
- * - smart-genai `invalid_json` with output: returns output as answer, so core parses and validates JSON
- * @throws {TypeError} If client options contain `defaults`.
+ * - embeds up to 100 texts per call, mapping tasks to Gemini task types
+ * - smart-genai `invalid_json` with output: returns output as answer so core parses and validates JSON
+ * @throws {TypeError} If client options contain `defaults` or are invalid.
  */
 export function createGeminiProvider(client: GenaiClient | GeminiOptions = {}): LlmProvider {
     const genai = toGenaiClient(client);

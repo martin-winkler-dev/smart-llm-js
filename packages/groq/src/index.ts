@@ -9,12 +9,12 @@ import { createOpenAiCompatibleProvider } from '@smart-llm/openai-compatible';
 // -------------------------------------------------------------------
 
 /**
- * **Groq provider options**.
+ * **Groq provider options.**
  *
  * - `apiKey`: API key (defaults to env `GROQ_API_KEY`)
  * - `env`: environment lookup map (defaults to `process.env`)
- * - `timeoutMs`: request timeout in milliseconds (defaults to 120 s)
  * - `baseUrl`: optional custom API base URL
+ * - `timeoutMs`: request timeout in milliseconds (defaults to 120 s)
  * - `fetch`: optional custom fetch implementation
  */
 export type GroqOptions = {
@@ -43,7 +43,7 @@ export const GROQ_SUPPORT: LlmProviderSupport = { images: true, tools: true, rea
 // -------------------------------------------------------------------
 
 /**
- * **Provider adapter for Groq API**.
+ * **Provider adapter for Groq API.**
  *
  * - supports images, tools, reasoning, and strict structured output
  * - maps `max_tokens` to `max_completion_tokens`

@@ -23,7 +23,7 @@
     },
     "packages/anthropic": {
       "name": "@smart-llm/anthropic",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "dependencies": {
         "@anthropic-ai/sdk": "^1.16.0",
         "@smart-llm/core": "workspace:^",
@@ -31,14 +31,14 @@
     },
     "packages/core": {
       "name": "@smart-llm/core",
-      "version": "0.3.0",
+      "version": "0.4.0",
       "dependencies": {
-        "smart-limit": "^0.2.0",
+        "smart-limit": "^0.3.0",
       },
     },
     "packages/deepseek": {
       "name": "@smart-llm/deepseek",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "dependencies": {
         "@smart-llm/core": "workspace:^",
         "@smart-llm/openai-compatible": "workspace:^",
@@ -46,15 +46,15 @@
     },
     "packages/gemini": {
       "name": "@smart-llm/gemini",
-      "version": "0.3.0",
+      "version": "0.4.0",
       "dependencies": {
         "@smart-llm/core": "workspace:^",
-        "smart-genai": "^0.4.0",
+        "smart-genai": "^0.5.0",
       },
     },
     "packages/groq": {
       "name": "@smart-llm/groq",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "dependencies": {
         "@smart-llm/core": "workspace:^",
         "@smart-llm/openai-compatible": "workspace:^",
@@ -62,7 +62,7 @@
     },
     "packages/ollama": {
       "name": "@smart-llm/ollama",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "dependencies": {
         "@smart-llm/core": "workspace:^",
         "@smart-llm/openai-compatible": "workspace:^",
@@ -70,7 +70,7 @@
     },
     "packages/openai-compatible": {
       "name": "@smart-llm/openai-compatible",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "dependencies": {
         "@smart-llm/core": "workspace:^",
       },
@@ -327,9 +327,9 @@
 
     "skin-tone": ["skin-tone@2.0.0", "", { "dependencies": { "unicode-emoji-modifier-base": "^1.0.0" } }, "sha512-kUMbT1oBJCpgrnKoSr0o6wPtvRWT9W9UKvGLwfJYO2WuahZRHOpEyL1ckyMGgMWh0UdpmaoFqKKD29WTomNEGA=="],
 
-    "smart-genai": ["smart-genai@0.4.0", "", { "dependencies": { "@google/genai": "^2.31.0", "google-auth-library": "^10.9.1", "smart-limit": "^0.2.0" } }, "sha512-SfFjQlw9B9I+eSqe93snSHfw1hrTkWGnSbZe1oVLFacbH7l4RBMnCkQ2zJAE1LAzpwIjorZR7q3ZlNpiFsbJ6w=="],
+    "smart-genai": ["smart-genai@0.5.0", "", { "dependencies": { "@google/genai": "^2.31.0", "google-auth-library": "^10.9.1", "smart-limit": "^0.3.0" } }, "sha512-CM9CubiAx3hKPLPCi/GdowcThaJEMLGQy2LrAMgH5NWpszwWLi0Ug77bMyQ+2buk6VWbwl6ByfCrEGaDp6JcJQ=="],
 
-    "smart-limit": ["smart-limit@0.2.0", "", {}, "sha512-xVE4Km+4W+FU6elXIjdwtvebcpEh3iv4zyToi7JSDX5fQrmcjNKmBPVOpQggrCtEh9OOlZhzt9BjgaVQFQ0Fkw=="],
+    "smart-limit": ["smart-limit@0.3.0", "", {}, "sha512-VKqk4JwHWxbtgkR5COjcqnl4jOGWKCmQ2Tz+nJt34VJxoIIXWgE2u/t0OMop2NizgIZTIjkMwg4Wev+zmMoTZg=="],
 
     "smartin": ["smartin@0.4.0", "", { "bin": { "smartin": "dist/smartin.js" } }, "sha512-s6QL30aRbA5wlMU0iJ7iQKgy9T9o5nwRBLfL27P1xL6G+grzbgFB2ZoJ2olSEA0YQdeLvbm9gkUqy6YAc+SjTQ=="],
 

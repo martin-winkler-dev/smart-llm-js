@@ -290,7 +290,7 @@ describe('createGeminiProvider', () => {
         expect(await gemini.generate(request, call)).toEqual({ ok: false, error: unsupported });
     });
 
-    it('rejects client options with defaults, which belong into createLlm', () => {
+    it('rejects client options with defaults, which belong in createLlm', () => {
         expect(() => createGeminiProvider({ apiKey: 'k', defaults: { temperature: 0 } } as never)).toThrow(
             'Option "defaults" is not supported: request defaults go into createLlm defaults',
         );
@@ -490,7 +490,6 @@ describe('Gemini answers of failed calls, settings and attempts', () => {
         expect(await gemini.listModels?.()).toEqual({ ok: false, error });
     });
 
-    /** Creates test LLM instance wrapping Gemini adapter. */
     it('reports the settings with native JSON and the merged extra, and one attempt', async () => {
         const result = await geminiLlm(fakeClient()).flash('hi', {
             response_format: format,

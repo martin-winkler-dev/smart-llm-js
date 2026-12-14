@@ -671,7 +671,7 @@ describe('JSON answers', () => {
             providers: { p: { adapter, models: { m: { model: 'm', capabilities: { json: true } } } } },
         });
         adapter.reply(answer('{}'));
-        /** Generates with json_schema format of given schema. */
+        /** Generates with json_schema format for given schema. */
         function run(value: unknown) {
             const format = { type: 'json_schema', json_schema: { name: 'w', schema: value } };
             return llm.generate({ model: 'm', messages, response_format: format as never });
@@ -688,7 +688,7 @@ describe('JSON answers', () => {
             { type: 'object', properties: { a: object, b: object } },
         ];
         for (const value of valid) {
-            // the fixed answer `{}` may not match the schema; only request validation is checked here
+            // Fixed answer `{}` may not match schema; only request validation is checked here
             const result = await run(value);
             expect(['ok', 'invalid_json']).toContain(result.ok ? 'ok' : result.error.code);
         }
@@ -714,7 +714,7 @@ describe('JSON answers', () => {
             providers: { p: { adapter, models: { m: { model: 'm', capabilities: { json: true } } } } },
         });
         adapter.reply(answer('{}'));
-        /** Generates with json_schema format of given schema. */
+        /** Generates with json_schema format for given schema. */
         function run(value: unknown) {
             const format = { type: 'json_schema', json_schema: { name: 'w', schema: value } };
             return llm.generate({ model: 'm', messages, response_format: format as never });
@@ -1256,7 +1256,7 @@ describe('limits', () => {
             { ok: true, data: { attempts: 1 } },
             { ok: true, data: { attempts: 1 } },
         ]);
-        // timeout, single probe, then remaining three calls concurrently
+        // Timeout, single probe, then remaining three calls concurrently
         expect(runningAtStart).toEqual([0, 0, 0, 1, 2]);
     });
 
@@ -1672,7 +1672,7 @@ describe('invalid configurations and requests', () => {
             });
         }
         expect(adapter.calls).toHaveLength(0);
-        // what assistantMessage and toolMessage build, with provider data in extra_content, stays valid
+        // Messages from assistantMessage and toolMessage with provider extra_content stay valid
         const output = {
             text: '',
             reasoning: 'r',
@@ -1782,7 +1782,7 @@ describe('invalid configurations and requests', () => {
 });
 
 describe('provider extra hooks', () => {
-    /** Fake provider whose validateExtra allows only key 'a'. */
+    /** Fake provider whose validateExtra allows only key `a`. */
     function strictProvider() {
         return {
             ...createFakeProvider(),

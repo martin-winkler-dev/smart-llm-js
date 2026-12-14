@@ -9,12 +9,12 @@ import { createOpenAiCompatibleProvider } from '@smart-llm/openai-compatible';
 // -------------------------------------------------------------------
 
 /**
- * **DeepSeek provider options**.
+ * **DeepSeek provider options.**
  *
  * - `apiKey`: API key (defaults to env `DEEPSEEK_API_KEY`)
  * - `env`: environment lookup map (defaults to `process.env`)
- * - `timeoutMs`: request timeout in milliseconds (defaults to 10 min)
  * - `baseUrl`: optional custom API base URL
+ * - `timeoutMs`: request timeout in milliseconds (defaults to 10 min)
  * - `fetch`: optional custom fetch implementation
  */
 export type DeepseekOptions = {
@@ -46,7 +46,7 @@ export const DEEPSEEK_SUPPORT: LlmProviderSupport = { images: true, tools: true,
 // -------------------------------------------------------------------
 
 /**
- * **Provider adapter for DeepSeek API**.
+ * **Provider adapter for DeepSeek API.**
  *
  * - supports images, tools, reasoning, and prompt-based JSON schemas
  * - preserves assistant `reasoning_content` in conversation history

@@ -45,8 +45,8 @@ const JSON_MODES: ReadonlySet<unknown> = new Set<LlmJsonMode>(['native', 'strict
 // -------------------------------------------------------------------
 
 /**
- * Validates adapter `supports` flags and modes.
- * @throws {TypeError} If option contains unsupported keys, non-boolean flags, or invalid JSON mode.
+ * Validates adapter `supports` flags and JSON mode.
+ * @throws {TypeError} If option has unsupported keys, a flag other than `true`, or invalid JSON mode.
  */
 export function validateSupport(supports: unknown, option: string): asserts supports is LlmProviderSupport {
     checkKeys(supports, SUPPORT_KEYS, `${option}.`);
@@ -64,10 +64,10 @@ export function validateSupport(supports: unknown, option: string): asserts supp
 /**
  * **Resolves model capabilities**: validates declared options against adapter support.
  *
- * - verifies declared capabilities are supported by adapter
- * - checks capability defaults and reasoning effort levels
- * - sets embeddings maxInputs (declared up to adapter limit, else adapter max, else 64)
- * @throws {TypeError} If capability declaration or values are invalid or unsupported.
+ * - resolves `json: true` to adapter's `supports.json` mode
+ * - validates `webSearch`/`batch` switches, reasoning effort levels, and defaults
+ * - sets `embeddings.maxInputs` (declared up to adapter limit, else adapter max, else 64)
+ * @throws {TypeError} If any declared capability is invalid or unsupported by adapter.
  */
 export function resolveCapabilities(
     declared: LlmModelCapabilities | undefined,
@@ -123,7 +123,7 @@ export function resolveCapabilities(
 
 /**
  * Resolves `webSearch` or `batch` capability settings.
- * @throws {TypeError} If capability declaration or values are invalid.
+ * @throws {TypeError} If declaration is invalid or unsupported by adapter.
  */
 function resolveSwitch(
     given: unknown,
@@ -153,7 +153,7 @@ function resolveSwitch(
 
 /**
  * Resolves model reasoning capabilities and allowed effort levels.
- * @throws {TypeError} If reasoning configuration or effort levels are invalid.
+ * @throws {TypeError} If reasoning config is invalid or unsupported by adapter.
  */
 function resolveReasoning(
     given: unknown,
@@ -210,8 +210,8 @@ function resolveReasoning(
 }
 
 /**
- * Resolves embeddings capability and texts per provider call.
- * @throws {TypeError} If declaration is invalid, unsupported, or maxInputs exceeds adapter maximum.
+ * Resolves embeddings capability and `maxInputs` per provider call.
+ * @throws {TypeError} If declaration is invalid, unsupported, or `maxInputs` exceeds adapter limit.
  */
 function resolveEmbeddings(
     given: unknown,

@@ -29,22 +29,22 @@ const LIMIT_KEYS: ReadonlySet<string> = new Set([
     'buckets',
 ]);
 
-/** Methods every smart-limit bucket has; `subscribe` is optional. */
+/** Required smart-limit bucket methods; `subscribe` is optional. */
 const BUCKET_METHODS = ['getWaitMs', 'reserve', 'settle'] as const;
 
-/** Integer limits (lowest value 1). */
+/** Integer limit keys (>= 1). */
 const INTEGER_LIMITS = ['concurrency', 'rps', 'rpm', 'rpd', 'tpm', 'tpd', 'intervalMs'] as const;
 
 /** Members of `LlmLimiterOptions` (integers >= 0; `maxWaitMs` also `Infinity`). */
 const LIMITER_KEYS: ReadonlySet<string> = new Set(['maxRetries', 'retryDelayMs', 'maxRetryDelayMs', 'maxWaitMs']);
 
-/** Milliseconds per second for rps window. */
+/** Milliseconds per second for `rps` window. */
 const MS_PER_SECOND = 1000;
 
 /** Estimated input tokens booked per image; settled to reported usage afterwards. */
 const IMAGE_TOKENS = 1000;
 
-/** Estimated output tokens booked for calls without max_tokens. */
+/** Estimated output tokens booked for calls without `max_tokens`. */
 const DEFAULT_OUTPUT_TOKENS = 1000;
 
 // -------------------------------------------------------------------
@@ -52,11 +52,11 @@ const DEFAULT_OUTPUT_TOKENS = 1000;
 // -------------------------------------------------------------------
 
 /**
- * **Validates integer rate and token limits and custom buckets.**
+ * **Validates rate/token limits and custom buckets.**
  *
  * - integer limits: >= 1
  * - `buckets`: array of smart-limit buckets (`getWaitMs`, `reserve`, `settle`, optional `subscribe`), none with `configError`
- * @throws {TypeError} If any limit or bucket is invalid, with the option path of the first invalid one.
+ * @throws {TypeError} If any key, limit, or bucket is invalid (reports first invalid option path).
  */
 export function validateLimits(limits: unknown, option: string): asserts limits is LlmLimits {
     checkKeys(limits, LIMIT_KEYS, `${option}.`);
@@ -95,8 +95,8 @@ export function validateLimiterOptions(
 }
 
 /**
- * Validates `charsPerToken` configuration value.
- * @throws {TypeError} If value is not a positive finite number.
+ * Validates optional `charsPerToken` ratio.
+ * @throws {TypeError} If defined and not a positive finite number.
  */
 export function validateCharsPerToken(charsPerToken: unknown, option: string): number | undefined {
     if (
@@ -132,11 +132,11 @@ export function createLimitBuckets(given: LlmLimits | undefined, option: string,
 }
 
 /**
- * **Estimates request token usage**: calculates initial token booking before call.
+ * **Estimates request token usage**: initial token booking before provider call.
  *
- * - counts characters across messages, tool calls, and tool definitions
- * - converts characters to tokens using `charsPerToken` ratio
- * - adds fixed allowance per image and requested `max_tokens` (or default)
+ * - counts characters across messages, reasoning, tool calls, and tool definitions
+ * - converts characters via `ceil(chars / charsPerToken)`
+ * - adds fixed per-image allowance and `max_tokens` (or default)
  */
 export function estimateTokens(request: LlmProviderRequest, charsPerToken: number): number {
     let chars = request.tools === undefined ? 0 : JSON.stringify(request.tools).length;
@@ -171,9 +171,8 @@ export function estimateTokens(request: LlmProviderRequest, charsPerToken: numbe
 // -------------------------------------------------------------------
 
 /**
- * Validates custom bucket like smart-limit does when creating a queue.
- * @throws {TypeError} If bucket lacks a method, has a non-function `subscribe`, carries a `configError`, or a
- * property read throws.
+ * Validates custom bucket to match smart-limit queue checks.
+ * @throws {TypeError} If bucket lacks required methods, has non-function `subscribe`, has `configError`, or a getter throws.
  */
 function validateBucket(bucket: unknown, option: string): void {
     const invalid = `Invalid value for option "${option}": a smart-limit bucket with ${BUCKET_METHODS.join(', ')}`;

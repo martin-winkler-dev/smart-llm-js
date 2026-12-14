@@ -9,7 +9,7 @@ import type { LlmImagePart } from './types.js';
 // --- 1. Constants
 // -------------------------------------------------------------------
 
-/** Image types by file extension; formats every provider takes. */
+/** Image types by file extension; formats accepted by all providers. */
 const MIME_TYPES: Readonly<Record<string, string>> = {
     '.png': 'image/png',
     '.jpg': 'image/jpeg',
@@ -29,8 +29,8 @@ export const IMAGE_DETAILS: ReadonlySet<unknown> = new Set(['auto', 'low', 'high
 // -------------------------------------------------------------------
 
 /**
- * Creates an image content part from a binary buffer.
- * @throws {TypeError} If data is empty/non-buffer, mimeType is not an image type, or detail is invalid.
+ * Creates image content part from binary buffer.
+ * @throws {TypeError} If `data` is empty or non-buffer, `mimeType` is not an image type, or `detail` is invalid.
  */
 export function imagePart(
     data: Uint8Array | ArrayBuffer,
@@ -62,7 +62,7 @@ export function imagePart(
 
 /**
  * Reads image from disk and formats as image part.
- * @throws {TypeError} If file extension is unsupported and `mimeType` is omitted.
+ * @throws {TypeError} If extension is unsupported without `mimeType`, `mimeType` is invalid, or file is empty.
  */
 export async function imageFromFile(path: string, mimeType?: string): Promise<LlmImagePart> {
     const type = mimeType ?? MIME_TYPES[extname(path).toLowerCase()];
@@ -76,7 +76,7 @@ export async function imageFromFile(path: string, mimeType?: string): Promise<Ll
 // --- 3. Private Functions
 // -------------------------------------------------------------------
 
-/** Checks whether value is a byte array or an array buffer. */
+/** Checks whether value is a `Uint8Array`, `ArrayBuffer`, or `SharedArrayBuffer`. */
 function isByteBuffer(value: unknown): value is Uint8Array | ArrayBuffer {
     return (
         value instanceof Uint8Array ||

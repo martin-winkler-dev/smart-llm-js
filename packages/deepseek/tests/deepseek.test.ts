@@ -35,7 +35,7 @@ const settings: LlmSettings = {
 // --- 2. Private Functions
 // -------------------------------------------------------------------
 
-/** Creates fake queued fetch implementation recording request bodies. */
+/** Creates fake queued fetch recording request bodies. */
 function queueFetch(...answers: (() => Response)[]): { fetch: typeof fetch; bodies: Record<string, unknown>[] } {
     const bodies: Record<string, unknown>[] = [];
     async function fetcher(_url: string, init: RequestInit): Promise<Response> {
@@ -46,7 +46,7 @@ function queueFetch(...answers: (() => Response)[]): { fetch: typeof fetch; bodi
     return { fetch: fetcher as typeof fetch, bodies };
 }
 
-/** Returns mock response factory with specified content and finish reason. */
+/** Returns mock response factory with content and finish reason. */
 function reply(content: string, finishReason = 'stop'): () => Response {
     return () =>
         new Response(
@@ -58,7 +58,7 @@ function reply(content: string, finishReason = 'stop'): () => Response {
         );
 }
 
-/** Creates test LLM instance wrapping DeepSeek provider with queued responses. */
+/** Creates LLM instance wrapping DeepSeek provider with queued responses. */
 function deepseekLlm(...answers: (() => Response)[]) {
     const fake = queueFetch(...answers);
     const llm = createLlm({

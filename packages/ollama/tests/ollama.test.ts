@@ -32,7 +32,7 @@ const settings: LlmSettings = {
 // --- 2. Private Functions
 // -------------------------------------------------------------------
 
-/** Creates fake queued fetch implementation recording request bodies. */
+/** Creates fake queued fetch recording request bodies. */
 function queueFetch(...answers: (() => Response)[]): { fetch: typeof fetch; bodies: Record<string, unknown>[] } {
     const bodies: Record<string, unknown>[] = [];
     async function fetcher(_url: string, init: RequestInit): Promise<Response> {
@@ -43,7 +43,7 @@ function queueFetch(...answers: (() => Response)[]): { fetch: typeof fetch; bodi
     return { fetch: fetcher as typeof fetch, bodies };
 }
 
-/** Returns mock response factory with specified content and finish reason. */
+/** Returns mock response factory with content and finish reason. */
 function reply(content: string, finishReason = 'stop'): () => Response {
     return () =>
         new Response(
@@ -55,7 +55,7 @@ function reply(content: string, finishReason = 'stop'): () => Response {
         );
 }
 
-/** Creates test LLM instance wrapping Ollama provider with queued responses. */
+/** Creates LLM instance wrapping Ollama provider with queued responses. */
 function ollamaLlm(...answers: (() => Response)[]) {
     const fake = queueFetch(...answers);
     const llm = createLlm({
@@ -325,11 +325,9 @@ describe('Ollama through createLlm', () => {
     });
 
     it('omits output but includes settings on HTTP and network errors', async () => {
-        /** Returns mock 404 response for unknown model. */
         function notFound(): Response {
             return new Response('{"error":"model \\"qwen2.5:7b\\" not found"}', { status: 404 });
         }
-        /** Simulates connection refused TypeError. */
         function refused(): Response {
             throw new TypeError('connection refused');
         }

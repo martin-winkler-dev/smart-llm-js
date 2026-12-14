@@ -23,7 +23,7 @@ const usage = { inputTokens: 10, outputTokens: 20, reasoningTokens: null };
 // --- 2. Private Functions
 // -------------------------------------------------------------------
 
-/** Creates SDK status error like the client does for an error response. */
+/** Creates SDK status error for HTTP response. */
 function statusError(status: number, body: unknown, headers: Record<string, string> = {}): APIError {
     return APIError.generate(status, body as object, undefined, new Headers(headers));
 }

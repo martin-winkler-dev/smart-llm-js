@@ -1,12 +1,14 @@
 // Copyright 2026 Martin Winkler
 // SPDX-License-Identifier: Apache-2.0
 
-// Live: Anthropic Message Batches through createLlm with the key in env ANTHROPIC_API_KEY (opt-in, minutes).
-// Run with `bun run test:live:anthropic:batch` from the repository root; never part of `bun test`.
-// Requests: 1 batch create + polls every 15 s + 1 results listing (realistic 6 to 22, at most 42); 2 billed.
+// Live (opt-in, multi-minute): Anthropic Message Batches via createLlm (env ANTHROPIC_API_KEY).
+// Run: `bun run test:live anthropic-batch` from repo root (never run by `bun test`).
+// Requests: 1 batch create, polls every 15 s, 1 results fetch (typically 6–22 in total, max 42 with cancel after
+// 10 min); 2 billed messages on claude-haiku-5-5 at batch pricing.
 
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
-import { createLlm, type LlmError, type LlmJsonSchema, type LlmOutput, type Result } from '@smart-llm/core';
+import { createLlm, type LlmMessage } from '@smart-llm/core';
+import { describeOutput, expectOk, isLive, LIVE_LIMITER, log, send } from '../../../core/tests/live/shared.js';
 import { batchTiming } from '../../src/batch.js';
 import { createAnthropicProvider } from '../../src/index.js';
 
@@ -17,73 +19,40 @@ import { createAnthropicProvider } from '../../src/index.js';
 /** Default model: cheapest current Claude. */
 const MODEL = 'claude-haiku-5-5';
 
-/** API key from env; suite skipped without it. */
-const API_KEY = process.env.ANTHROPIC_API_KEY;
+/** Suite runs when selected and env `ANTHROPIC_API_KEY` is set. */
+const LIVE = isLive('anthropic-batch', ['ANTHROPIC_API_KEY']);
 
-/** Word class of invented word. */
-const KIND_SCHEMA: LlmJsonSchema = {
-    type: 'object',
-    properties: { kind: { type: 'string', enum: ['noun', 'verb', 'adjective'] } },
-    required: ['kind'],
-};
-
-/** Batch timing restored after the suite. */
+/** Original batch timing restored in `afterAll`. */
 const ORIGINAL_TIMING = { ...batchTiming };
 
-if (API_KEY === undefined || API_KEY === '') {
-    console.warn('[live] ANTHROPIC_API_KEY not set: Anthropic batch live test skipped');
-}
+/** Abort deadline per call (adapter cancels batch on abort). */
+const BATCH_MAX_WAIT_MS = 620_000;
 
-/** Test LLM instance: Haiku 5.5 with batch calls and one-second collection window. */
-const llm = API_KEY
-    ? createLlm({
-          limiterOptions: { maxRetries: 1, maxWaitMs: 120_000 },
-          providers: {
-              anthropic: {
-                  adapter: createAnthropicProvider({ timeoutMs: 60_000, batchWaitSec: 1 }),
-                  models: {
-                      haiku: { model: MODEL, capabilities: { json: true, batch: { supported: true } } },
-                  },
-              },
-          },
-      })
-    : undefined;
+/** Messages classifying invented word "blorf" (noun). */
+const KIND_MESSAGES: LlmMessage[] = [
+    { role: 'system', content: 'You classify invented English words by their role in a sentence.' },
+    { role: 'developer', content: 'Answer only with the JSON object.' },
+    { role: 'user', content: 'Sentence: "The children found a shiny blorf under the bridge."' },
+];
 
 // -------------------------------------------------------------------
 // --- 2. Private Functions
 // -------------------------------------------------------------------
 
-/** Replaces API key value with `<masked>`. */
-function mask(text: string): string {
-    return API_KEY ? text.split(API_KEY).join('<masked>') : text;
+/** Creates test LLM with Haiku 5.5 for batching (1 s collection window). */
+function createTestLlm() {
+    return createLlm({
+        limiterOptions: LIVE_LIMITER,
+        providers: {
+            anthropic: {
+                adapter: createAnthropicProvider({ timeoutMs: 60_000, batchWaitSec: 1 }),
+                models: { haiku: { model: MODEL, capabilities: { json: true, batch: { supported: true } } } },
+            },
+        },
+    });
 }
 
-/** Formats error as `FAIL <code> status=<s> retryable=<b> <message>`. */
-function describeError(error: LlmError): string {
-    return `FAIL ${error.code} status=${error.status ?? '-'} retryable=${error.retryable} ${error.message}`;
-}
-
-/**
- * Logs one masked line and returns answer.
- * @throws {Error} If result failed (masked error description).
- */
-function expectOk(label: string, result: Result<LlmOutput, LlmError>): LlmOutput {
-    if (!result.ok) {
-        console.log(mask(`[live] ${label}: ${describeError(result.error)}`));
-        throw new Error(mask(`${label}: ${describeError(result.error)}`));
-    }
-    const { text, json, finishReason, usage, ms, attempts } = result.data;
-    const line =
-        `[live] ${label}: ${ms} ms ok text=${JSON.stringify(text.slice(0, 80))} json=${JSON.stringify(json)} ` +
-        `finish=${finishReason} usage=${usage.inputTokens}/${usage.outputTokens}/${usage.reasoningTokens} ` +
-        `attempts=${attempts}`;
-    console.log(mask(line));
-    return result.data;
-}
-
-describe.skipIf(llm === undefined)('Anthropic Message Batches (live, opt-in)', () => {
-    const live = llm as NonNullable<typeof llm>;
-
+describe.skipIf(!LIVE)('Anthropic Message Batches (live, opt-in)', () => {
     beforeAll(() => {
         batchTiming.pollMs = 15_000;
         batchTiming.maxPollMs = 600_000;
@@ -93,34 +62,48 @@ describe.skipIf(llm === undefined)('Anthropic Message Batches (live, opt-in)', (
         Object.assign(batchTiming, ORIGINAL_TIMING);
     });
 
-    it('B batch: two calls share one Message Batch, results by custom_id', async () => {
+    it('batch calls: two calls share one Message Batch, results by custom_id', async () => {
+        const llm = createTestLlm();
         const startedAt = Date.now();
         const [pong, kind] = await Promise.all([
-            live.haiku('Reply with the single word: pong', {
-                batch: true,
-                max_tokens: 100,
-                signal: AbortSignal.timeout(620_000),
-            }),
-            live.haiku(
-                [
-                    { role: 'system', content: 'You classify invented English words by their role in a sentence.' },
-                    { role: 'developer', content: 'Answer only with the JSON object.' },
-                    { role: 'user', content: 'Sentence: "The children found a shiny blorf under the bridge."' },
-                ],
-                {
-                    response_format: { type: 'json_schema', json_schema: { name: 'answer', schema: KIND_SCHEMA } },
-                    batch: true,
-                    max_tokens: 100,
-                    signal: AbortSignal.timeout(620_000),
-                },
+            send(
+                'batch pong',
+                () =>
+                    llm.haiku('Reply with the single word: pong', {
+                        batch: true,
+                        max_tokens: 100,
+                        signal: AbortSignal.timeout(BATCH_MAX_WAIT_MS),
+                    }),
+                describeOutput,
+            ),
+            send(
+                'batch kind',
+                () =>
+                    llm.haiku(KIND_MESSAGES, {
+                        response_format: {
+                            type: 'json_schema',
+                            json_schema: {
+                                name: 'answer',
+                                schema: {
+                                    type: 'object',
+                                    properties: { kind: { type: 'string', enum: ['noun', 'verb', 'adjective'] } },
+                                    required: ['kind'],
+                                },
+                            },
+                        },
+                        batch: true,
+                        max_tokens: 100,
+                        signal: AbortSignal.timeout(BATCH_MAX_WAIT_MS),
+                    }),
+                describeOutput,
             ),
         ]);
-        console.log(`[live] B: batch settled after ${Math.round((Date.now() - startedAt) / 1000)} s`);
-        const pongData = expectOk('B pong', pong);
-        const kindData = expectOk('B kind', kind);
+        log('batch', `settled after ${Math.round((Date.now() - startedAt) / 1000)} s`);
+        const pongData = expectOk('batch pong', pong);
+        const kindData = expectOk('batch kind', kind);
         expect(pongData.text.toLowerCase()).toContain('pong');
         expect(kindData.json).toEqual({ kind: 'noun' });
         expect(pongData.settings.batch).toBe(true);
         expect(kindData.settings.batch).toBe(true);
-    }, 630_000);
+    });
 });

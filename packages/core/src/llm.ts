@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import {
+    type Bucket,
+    createConcurrencyBucket,
     createQueue,
     type JobError,
     type JobErrorType,
@@ -39,6 +41,7 @@ import type {
     LlmEmbedInput,
     LlmEmbedOutput,
     LlmEmbedRequest,
+    LlmEmbedTask,
     LlmError,
     LlmLimiterOptions,
     LlmMessage,
@@ -65,36 +68,73 @@ import type {
 // --- 1. Types
 // -------------------------------------------------------------------
 
-/** Configured model entry with queues for normal, batch, and embedding calls. */
-type ModelEntry = LlmModel & {
+/**
+ * Configured model entry with queues and live buckets for normal, batch, and embedding calls.
+ * @internal
+ */
+export type ModelEntry = LlmModel & {
     adapter: LlmProvider;
     defaults: (LlmDefaults | undefined)[];
     extras: Record<string, unknown>[];
+    providerBuckets: readonly Bucket[];
+    modelBuckets: readonly Bucket[];
+    providerConcurrency: number | undefined;
+    modelConcurrency: number | undefined;
+    generateConcurrencyBucket: Bucket | undefined;
+    embedConcurrencyBucket: Bucket | undefined;
     queue: Queue<Job, Answer>;
     batchQueue: Queue<Job, Answer>;
     embedQueue: Queue<EmbedJob, LlmProviderEmbedOutput>;
     charsPerToken: number;
 };
 
-/** One provider call within an embedding request. */
-type EmbedJob = { request: LlmProviderEmbedRequest; attempts: number; lastError?: AttemptError };
+/**
+ * One provider call within an embedding request.
+ * @internal
+ */
+export type EmbedJob = { request: LlmProviderEmbedRequest; attempts: number; lastError?: AttemptError };
 
-/** Shared configuration settings applied across providers. */
-type SharedSettings = { defaults: LlmDefaults | undefined; limiterOptions: LlmLimiterOptions; charsPerToken: number };
+/**
+ * Shared configuration settings applied across providers.
+ * @internal
+ */
+export type SharedSettings = {
+    defaults: LlmDefaults | undefined;
+    limiterOptions: LlmLimiterOptions;
+    charsPerToken: number;
+};
 
-/** One queued generation request attempt. */
-type Job = {
+/**
+ * One queued generation request attempt.
+ * @internal
+ */
+export type Job = {
     prepared: PreparedRequest;
     extra: Record<string, unknown>;
     attempts: number;
     lastError?: AttemptError;
 };
 
-/** Provider attempt output with checked JSON value. */
-type Answer = LlmProviderOutput & { json?: unknown };
+/**
+ * Provider attempt output with checked JSON value.
+ * @internal
+ */
+export type Answer = LlmProviderOutput & { json?: unknown };
 
-/** Provider attempt error, including JSON schema validation errors. */
-type AttemptError = Omit<LlmProviderError, 'output'> & { output?: Answer };
+/**
+ * Provider attempt error, including JSON schema validation errors.
+ * @internal
+ */
+export type AttemptError = Omit<LlmProviderError, 'output'> & { output?: Answer };
+
+/**
+ * Internal state exposed from `createLlm` to `createLlmWorker`.
+ * @internal
+ */
+export type LlmInternals = {
+    entries: ReadonlyMap<string, ModelEntry>;
+    shared: SharedSettings;
+};
 
 // -------------------------------------------------------------------
 // --- 2. Constants
@@ -179,6 +219,9 @@ const HALT_CODES: ReadonlySet<string> = new Set(['MAX_WAIT_EXCEEDED', 'STOPPED']
 /** Retryable error codes signaling outage: lock queue behind single probe. */
 const GLOBAL_ERROR_CODES: ReadonlySet<string> = new Set(['rate_limited', 'network', 'timeout']);
 
+/** WeakMap linking public `Llm` instances to their internal entries and shared settings. */
+const llmInternals = new WeakMap<object, LlmInternals>();
+
 // -------------------------------------------------------------------
 // --- 3. Exported Functions
 // -------------------------------------------------------------------
@@ -244,7 +287,16 @@ export function createLlm<const C extends LlmConfig>(config: C): Llm<LlmModelNam
         // define own property so model names cannot collide with object prototype setters
         Object.defineProperty(llm, entry.name, { value: createModelCall(entries, entry), enumerable: true });
     }
+    llmInternals.set(llm, { entries, shared });
     return llm as Llm<LlmModelNames<C>>;
+}
+
+/**
+ * Returns internal entries and shared settings for an `Llm` instance, or `undefined` if not created by `createLlm`.
+ * @internal
+ */
+export function getLlmInternals(llm: unknown): LlmInternals | undefined {
+    return typeof llm === 'object' && llm !== null ? llmInternals.get(llm) : undefined;
 }
 
 // -------------------------------------------------------------------
@@ -293,6 +345,7 @@ function createProviderEntries(providerName: string, spec: LlmProviderSpec, shar
         throw new TypeError(`Invalid value for option "${option}.models"`);
     }
     const providerBuckets = createLimitBuckets(spec.sharedLimits, `${option}.sharedLimits`, true);
+    const providerConcurrency = spec.sharedLimits?.concurrency;
     return Object.entries<string | LlmModelSpec>(spec.models).map(([name, entry]) => {
         if (name === '') {
             throw new TypeError(`Invalid value for option "${option}.models": an empty model name`);
@@ -302,6 +355,11 @@ function createProviderEntries(providerName: string, spec: LlmProviderSpec, shar
         validateExtra(adapter, model.extra, `${modelOption}.extra`);
         const buckets = createLimitBuckets(model.modelLimits, `${modelOption}.modelLimits`, false);
         const concurrency = model.modelLimits?.concurrency ?? UNLIMITED_CONCURRENCY;
+        const modelConcurrency = model.modelLimits?.concurrency;
+        const generateConcurrencyBucket =
+            modelConcurrency === undefined ? undefined : createConcurrencyBucket(modelConcurrency);
+        const embedConcurrencyBucket =
+            modelConcurrency === undefined ? undefined : createConcurrencyBucket(modelConcurrency);
         return {
             name,
             provider: providerName,
@@ -325,11 +383,21 @@ function createProviderEntries(providerName: string, spec: LlmProviderSpec, shar
                 copyPlain(spec.extra ?? {}, `${option}.extra`),
                 copyPlain(model.extra ?? {}, `${modelOption}.extra`),
             ],
+            providerBuckets,
+            modelBuckets: buckets,
+            providerConcurrency,
+            modelConcurrency,
+            generateConcurrencyBucket,
+            embedConcurrencyBucket,
             queue: createQueue<Job, Answer>({
                 ...shared.limiterOptions,
                 concurrency,
                 maxBufferSize: UNLIMITED_BUFFER,
-                buckets: [...providerBuckets, ...buckets],
+                buckets: [
+                    ...providerBuckets,
+                    ...buckets,
+                    ...(generateConcurrencyBucket === undefined ? [] : [generateConcurrencyBucket]),
+                ],
                 processJob: (job, context) => attempt(adapter, job, context.signal, false),
             }),
             batchQueue: createQueue<Job, Answer>({
@@ -342,7 +410,11 @@ function createProviderEntries(providerName: string, spec: LlmProviderSpec, shar
                 ...shared.limiterOptions,
                 concurrency,
                 maxBufferSize: UNLIMITED_BUFFER,
-                buckets: [...providerBuckets, ...buckets],
+                buckets: [
+                    ...providerBuckets,
+                    ...buckets,
+                    ...(embedConcurrencyBucket === undefined ? [] : [embedConcurrencyBucket]),
+                ],
                 processJob: (job, context) => attemptEmbed(adapter, job, context.signal),
             }),
             charsPerToken: model.charsPerToken ?? providerChars ?? shared.charsPerToken,
@@ -385,24 +457,17 @@ async function generate(
     if (!checked.ok) {
         return checked;
     }
-    const { entry, filled, extra: callExtra } = checked.data;
-    const names = { name: entry.name, provider: entry.provider };
-    let job: Job | undefined;
-    let settings: LlmSettings | undefined;
+    const { entry } = checked.data;
+    const prepared = prepareModelJob(entry, request, options.extra, { validated: true });
+    if (!prepared.ok) {
+        return prepared;
+    }
+    const { job, settings, tokens } = prepared.data;
     try {
-        const prepared = prepareRequest(filled, entry.model, entry.capabilities);
-        if (!prepared.ok) {
-            return { ok: false, error: { ...prepared.error, ...names } };
-        }
-        // copy layers so adapter mutations never reach stored extra; call extra is a copy from checkCall
-        const layers = [...copyPlain(entry.extras), callExtra];
-        const extra = entry.adapter.mergeExtra?.(layers) ?? mergeExtras(layers);
-        job = { prepared: prepared.data, extra, attempts: 0 };
-        settings = toSettings(entry, prepared.data, extra);
-        const isBatch = prepared.data.request.batch === true;
+        const isBatch = job.prepared.request.batch === true;
         const push: PushOptions = {};
         if (!isBatch) {
-            push.cost = { tokens: estimateTokens(prepared.data.request, entry.charsPerToken) };
+            push.cost = { tokens };
         }
         if (options.signal !== undefined) {
             push.signal = options.signal;
@@ -410,14 +475,76 @@ async function generate(
         const outcome = await (isBatch ? entry.batchQueue : entry.queue).push(job, push);
         return toResult(entry, outcome, job, settings);
     } catch (error) {
-        const unexpected = unexpectedError(error);
         return {
             ok: false,
-            error:
-                settings === undefined
-                    ? { ...unexpected, ...names }
-                    : toCallError(entry, unexpected, settings, job?.attempts ?? 0),
+            error: toCallError(entry, unexpectedError(error), settings, job.attempts),
         };
+    }
+}
+
+/**
+ * Validates `rawExtra` and `request`, applies defaults, prepares the request, merges extras, and estimates tokens.
+ * @internal
+ */
+export function prepareModelJob(
+    entry: ModelEntry,
+    request: LlmRequest,
+    rawExtra: unknown,
+    options?: {
+        validated?: boolean | undefined;
+        workerDefaults?: LlmDefaults | undefined;
+        workerExtra?: Record<string, unknown> | undefined;
+        disableBatchDefault?: boolean | undefined;
+    },
+): Result<{ job: Job; settings: LlmSettings; tokens: number }, LlmError> {
+    const names = namesOf(entry);
+    let callExtra: Record<string, unknown>;
+    try {
+        if (!options?.validated) {
+            if (rawExtra !== undefined && (!isPlainObject(rawExtra) || Object.hasOwn(rawExtra, '__proto__'))) {
+                throw new TypeError('Invalid value for option "extra"');
+            }
+            validateRequest(request);
+        }
+        // copy before adapter check: a cyclic extra fails here as invalid request
+        callExtra = copyPlain((rawExtra ?? {}) as Record<string, unknown>, 'extra');
+        if (rawExtra !== undefined) {
+            entry.adapter.validateExtra?.(callExtra, 'extra');
+        }
+    } catch (error) {
+        return {
+            ok: false,
+            error: { code: 'invalid_request', message: errorMessage(error), retryable: false, ...names },
+        };
+    }
+
+    try {
+        const filled = applyDefaults(
+            request,
+            ...entry.defaults,
+            ...(options?.workerDefaults === undefined ? [] : [options.workerDefaults]),
+        );
+        if (options?.disableBatchDefault && entry.capabilities.batch.default) {
+            filled.batch = false;
+        }
+        const prepared = prepareRequest(filled, entry.model, entry.capabilities);
+        if (!prepared.ok) {
+            return { ok: false, error: { ...prepared.error, ...names } };
+        }
+        // copy layers so adapter mutations never reach stored extra; call extra is a fresh copy
+        const layers = [
+            ...copyPlain(entry.extras),
+            ...(options?.workerExtra === undefined ? [] : [copyPlain(options.workerExtra)]),
+            callExtra,
+        ];
+        const extra = entry.adapter.mergeExtra?.(layers) ?? mergeExtras(layers);
+        const job: Job = { prepared: prepared.data, extra, attempts: 0 };
+        const settings = toSettings(entry, prepared.data, extra);
+        const tokens =
+            prepared.data.request.batch === true ? 0 : estimateTokens(prepared.data.request, entry.charsPerToken);
+        return { ok: true, data: { job, settings, tokens } };
+    } catch (error) {
+        return { ok: false, error: { ...unexpectedError(error), ...names } };
     }
 }
 
@@ -468,8 +595,11 @@ function createModelCall(entries: ReadonlyMap<string, ModelEntry>, entry: ModelE
     };
 }
 
-/** Converts model shortcut arguments into request payload and call options. */
-function toModelCall(
+/**
+ * Converts model shortcut arguments into request payload and call options.
+ * @internal
+ */
+export function toModelCall(
     input: LlmModelInput,
     options: LlmModelOptions,
     name: string,
@@ -517,12 +647,12 @@ function toMessages(input: LlmModelInput): LlmMessage[] {
     throw new TypeError('Invalid value for the input: a string, content parts or messages');
 }
 
-/** Validates call options, resolves model entry, applies defaults, and copies call extra. */
+/** Validates call options, resolves model entry, and checks request before job preparation. */
 function checkCall(
     entries: ReadonlyMap<string, ModelEntry>,
     request: LlmRequest,
     options: LlmCallOptions,
-): Result<{ entry: ModelEntry; filled: LlmRequest; extra: Record<string, unknown> }, LlmError> {
+): Result<{ entry: ModelEntry }, LlmError> {
     let entry: ModelEntry | undefined;
     try {
         // lookup early so errors carry model and provider names
@@ -542,13 +672,7 @@ function checkCall(
         if (entry === undefined) {
             throw new TypeError(`Invalid value for option "model": ${request.model} is not configured`);
         }
-        // copy before adapter check: a cyclic extra fails here as invalid request
-        const extra = copyPlain(options.extra ?? {}, 'extra');
-        if (options.extra !== undefined) {
-            entry.adapter.validateExtra?.(extra, 'extra');
-        }
-        const filled = applyDefaults(request, ...entry.defaults);
-        return { ok: true, data: { entry, filled, extra } };
+        return { ok: true, data: { entry } };
     } catch (error) {
         const invalid: LlmError = { code: 'invalid_request', message: errorMessage(error), retryable: false };
         return {
@@ -602,11 +726,7 @@ async function embed(
     try {
         const outcomes = await Promise.all(
             jobs.map(async (job) => {
-                const characters = job.request.input.reduce(
-                    (sum, input) => sum + input.text.length + (input.title?.length ?? 0),
-                    0,
-                );
-                const cost = { tokens: Math.ceil(characters / entry.charsPerToken) };
+                const cost = { tokens: estimateEmbedTokens(job.request.input, entry.charsPerToken) };
                 const outcome = await entry.embedQueue.push(job, { cost, signal });
                 if (!outcome.ok) {
                     const { code, cause } = outcome.error;
@@ -691,23 +811,7 @@ function checkEmbed(
         if (entry === undefined) {
             throw new TypeError(`Invalid value for option "model": ${request.model} is not configured`);
         }
-        const given: unknown = typeof request.input === 'string' ? [request.input] : request.input;
-        if (!Array.isArray(given) || given.length === 0) {
-            throw new TypeError('Invalid value for option "input": one or more texts');
-        }
-        const inputs = given.map((input: LlmEmbedInput, index) => toEmbedText(input, `input.${index}`));
-        if (request.task !== undefined && !EMBED_TASKS.has(request.task)) {
-            throw new TypeError(
-                'Invalid value for option "task": query, document, similarity, classification or clustering',
-            );
-        }
-        if (request.task !== 'document' && inputs.some((input) => input.title !== undefined)) {
-            throw new TypeError('Option "input.title" is not supported: only with task document');
-        }
-        const { dimensions } = request;
-        if (dimensions !== undefined && !(Number.isInteger(dimensions) && dimensions > 0)) {
-            throw new TypeError('Invalid value for option "dimensions": a positive integer');
-        }
+        const { inputs } = validateEmbedRequestFields(request.input, request.task, request.dimensions, false);
         if (!entry.capabilities.embeddings.supported) {
             const message = `${entry.name} does not support embeddings`;
             return { ok: false, error: { code: 'unsupported', message, retryable: false, ...namesOf(entry) } };
@@ -717,6 +821,53 @@ function checkEmbed(
         const invalid: LlmError = { code: 'invalid_request', message: errorMessage(error), retryable: false };
         return { ok: false, error: entry === undefined ? invalid : { ...invalid, ...namesOf(entry) } };
     }
+}
+
+/**
+ * Validates and normalizes embedding `input`, `task`, and `dimensions` fields.
+ * @throws {TypeError} If any field is invalid.
+ * @internal
+ */
+export function validateEmbedRequestFields(
+    rawInput: unknown,
+    task: unknown,
+    dimensions: unknown,
+    allowSingleObject: boolean,
+): { inputs: { text: string; title?: string }[]; fields: { task?: LlmEmbedTask; dimensions?: number } } {
+    const given: unknown =
+        typeof rawInput === 'string' || (allowSingleObject && isPlainObject(rawInput)) ? [rawInput] : rawInput;
+    if (!Array.isArray(given) || given.length === 0) {
+        throw new TypeError('Invalid value for option "input": one or more texts');
+    }
+    const inputs = given.map((input: LlmEmbedInput, index) => toEmbedText(input, `input.${index}`));
+    if (task !== undefined && !EMBED_TASKS.has(task)) {
+        throw new TypeError(
+            'Invalid value for option "task": query, document, similarity, classification or clustering',
+        );
+    }
+    if (task !== 'document' && inputs.some((input) => input.title !== undefined)) {
+        throw new TypeError('Option "input.title" is not supported: only with task document');
+    }
+    if (dimensions !== undefined && !(Number.isInteger(dimensions) && (dimensions as number) > 0)) {
+        throw new TypeError('Invalid value for option "dimensions": a positive integer');
+    }
+    const fields = {
+        ...(task === undefined ? {} : { task: task as LlmEmbedTask }),
+        ...(dimensions === undefined ? {} : { dimensions: dimensions as number }),
+    };
+    return { inputs, fields };
+}
+
+/**
+ * Estimates embedding token count from input text and title lengths.
+ * @internal
+ */
+export function estimateEmbedTokens(
+    inputs: readonly { text: string; title?: string }[],
+    charsPerToken: number,
+): number {
+    const characters = inputs.reduce((sum, input) => sum + input.text.length + (input.title?.length ?? 0), 0);
+    return Math.ceil(characters / charsPerToken);
 }
 
 /**
@@ -740,13 +891,19 @@ function toEmbedText(input: LlmEmbedInput, option: string): { text: string; titl
     return input.title === undefined ? { text: input.text } : { text: input.text, title: input.title };
 }
 
-/** Returns model and provider name object from model entry. */
-function namesOf(entry: ModelEntry): { name: string; provider: string } {
+/**
+ * Returns model and provider name object from model entry.
+ * @internal
+ */
+export function namesOf(entry: ModelEntry): { name: string; provider: string } {
     return { name: entry.name, provider: entry.provider };
 }
 
-/** Executes single embedding attempt and settles token bucket usage. */
-async function attemptEmbed(
+/**
+ * Executes single embedding attempt and settles token bucket usage.
+ * @internal
+ */
+export async function attemptEmbed(
     adapter: LlmProvider,
     job: EmbedJob,
     signal: AbortSignal,
@@ -808,8 +965,9 @@ async function listModels(
 /**
  * Validates extra provider options object.
  * @throws {TypeError} If extra is not plain object, contains __proto__, or fails adapter check.
+ * @internal
  */
-function validateExtra(adapter: LlmProvider, extra: unknown, option: string): void {
+export function validateExtra(adapter: LlmProvider, extra: unknown, option: string): void {
     if (extra === undefined) {
         return;
     }
@@ -824,8 +982,9 @@ function validateExtra(adapter: LlmProvider, extra: unknown, option: string): vo
  *
  * - normal call: 429, timeout or outage locks model queue; reported usage settles token buckets
  * - batch call: retries retryable errors with backoff without locking queue
+ * @internal
  */
-async function attempt(
+export async function attempt(
     adapter: LlmProvider,
     job: Job,
     signal: AbortSignal,
@@ -955,8 +1114,11 @@ function toResult(
     return { ok: false, error: toCallError(entry, fromLimiterError(outcome.error, job), settings, job.attempts) };
 }
 
-/** Enriches error with model metadata, applied settings, and attempt count. */
-function toCallError(entry: ModelEntry, error: AttemptError, settings: LlmSettings, attempts: number): LlmError {
+/**
+ * Enriches error with model metadata, applied settings, and attempt count.
+ * @internal
+ */
+export function toCallError(entry: ModelEntry, error: AttemptError, settings: LlmSettings, attempts: number): LlmError {
     const names = { name: entry.name, provider: entry.provider };
     const { output, ...rest } = error;
     return {
@@ -969,13 +1131,14 @@ function toCallError(entry: ModelEntry, error: AttemptError, settings: LlmSettin
 }
 
 /**
- * **Maps smart-limit limiter error to attempt error**.
+ * **Maps smart-limit limiter error to attempt error.**
  *
  * - halt (`MAX_WAIT_EXCEEDED`, `STOPPED`): same `limiter` error for every call, probe included; call's last provider
  *   error as `cause` and in `message`
  * - failure (`RETRIES_EXHAUSTED`, `FATAL`): last provider error
+ * @internal
  */
-function fromLimiterError(error: LimiterError, job: { lastError?: AttemptError }): AttemptError {
+export function fromLimiterError(error: LimiterError, job: { lastError?: AttemptError }): AttemptError {
     if (error.code === 'ABORTED') {
         return { code: 'aborted', message: 'Aborted', retryable: false };
     }
@@ -1008,8 +1171,11 @@ function unexpectedError(error: unknown): LlmError {
     return { code: 'unexpected', message: errorMessage(error), retryable: false };
 }
 
-/** Extracts error message string from unknown error. */
-function errorMessage(error: unknown): string {
+/**
+ * Extracts error message string from unknown error.
+ * @internal
+ */
+export function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
 

@@ -1,7 +1,7 @@
 // Copyright 2026 Martin Winkler
 // SPDX-License-Identifier: Apache-2.0
 
-import type { Bucket } from 'smart-limit';
+import type { Bucket, LimiterError } from 'smart-limit';
 
 // -------------------------------------------------------------------
 // --- 1. Types
@@ -528,3 +528,188 @@ export type Llm<M extends string> = {
     readonly models: readonly LlmModel[];
     listModels(provider: string, options?: { signal?: AbortSignal }): Promise<Result<LlmModelInfo[], LlmError>>;
 } & { readonly [K in Exclude<M, LlmReservedName>]: LlmModelCall };
+
+// -------------------------------------------------------------------
+// --- 1.4 Pull Worker
+// -------------------------------------------------------------------
+
+/** Kind of requests a pull worker processes. */
+export type LlmWorkerKind = 'generate' | 'embed';
+
+/** Operational state of a pull worker. */
+export type LlmWorkerState = 'idle' | 'running' | 'backoff' | 'probing' | 'stopping' | 'stopped' | 'halted';
+
+/** Lifecycle mode of a pull worker. */
+export type LlmWorkerMode = 'idle' | 'drain' | 'daemon';
+
+/** Reason a worker run stopped. */
+export type LlmWorkerStopReason = 'empty' | 'stop' | 'max_wait_exceeded';
+
+/** Final outcome status of a worker job. */
+export type LlmWorkerJobStatus = 'done' | 'failed' | 'released';
+
+/** Detailed reason a worker job finished or was released. */
+export type LlmWorkerDoneReason =
+    | 'completed'
+    | 'error'
+    | 'stopped'
+    | 'aborted'
+    | 'max_wait_exceeded'
+    | 'cost_exceeds_limit';
+
+/** Request options accepted per job in a generate worker (`signal` and `batch` are managed/disallowed). */
+export type LlmWorkerCallOptions = Omit<LlmModelOptions, 'signal' | 'batch'>;
+
+/** Job payload returned by `fetchJob` for a generate worker. */
+export type LlmGenerateWorkerJob<J> = {
+    job: J;
+    input: LlmModelInput;
+    options?: LlmWorkerCallOptions;
+};
+
+/** Job payload returned by `fetchJob` for an embed worker. */
+export type LlmEmbedWorkerJob<J> = {
+    job: J;
+    input: LlmEmbedInput | readonly LlmEmbedInput[];
+    task?: LlmEmbedTask;
+    dimensions?: number;
+};
+
+/** Timing, retry, and completion metadata passed to `onJobDone`. */
+export type LlmWorkerJobInfo = {
+    status: LlmWorkerJobStatus;
+    reason: LlmWorkerDoneReason;
+    attempts: number;
+    waitMs: number;
+    attemptMs: number;
+};
+
+/** Attempt metadata passed to `onAttempt`. */
+export type LlmWorkerAttemptInfo = {
+    attempt: number;
+    durationMs: number;
+    willRetry: boolean;
+    error?: LlmError;
+};
+
+/** Global backoff metadata passed to `onBackoff`. */
+export type LlmWorkerBackoffInfo = {
+    lockedUntil: number;
+    waitMs: number;
+    error: LlmError;
+};
+
+/** Callback or hook source where an uncaught error occurred. */
+export type LlmWorkerErrorSource = 'fetchJob' | 'onAttempt' | 'onJobDone' | 'onIdle' | 'onHalt' | 'onBackoff';
+
+/** Context describing an uncaught callback error reported to `onError`. */
+export type LlmWorkerErrorContext<J = unknown> = {
+    source: LlmWorkerErrorSource;
+    job?: J;
+};
+
+/** Operational status snapshot of a pull worker. */
+export type LlmWorkerStatus = {
+    state: LlmWorkerState;
+    mode: LlmWorkerMode;
+    inFlight: number;
+    finishing: number;
+    buffered: number;
+    lockedUntil: number;
+    lastStoppedBy: LlmWorkerStopReason | 'error' | undefined;
+    totals: { done: number; failed: number; released: number };
+};
+
+/** Aggregated counts and stop reason returned when a worker run finishes. */
+export type LlmWorkerSummary = {
+    done: number;
+    failed: number;
+    released: number;
+    stoppedBy: LlmWorkerStopReason;
+};
+
+/** Common configuration shared by generate and embed pull workers. */
+export type LlmWorkerCommonOptions<M extends string = never, J = unknown> = {
+    /** Configured model name on bound `Llm` instance. */
+    model: NoInfer<[M] extends [never] ? string : M>;
+    /** Max concurrent in-flight jobs; capped by model/provider concurrency (default: cap or `5`). */
+    concurrency?: number;
+    /** Max buffered unstarted or retrying jobs (default: `effectiveConcurrency + 1`). */
+    maxBufferSize?: number;
+    /** Retry/wait overrides over `createLlm` `limiterOptions` (`undefined` keeps base). */
+    limiterOptions?: LlmLimiterOptions;
+    /**
+     * **Per-attempt timeout in ms**: set `false` to disable.
+     *
+     * - triggers global backoff (`backoff_global`); fails job after `maxRetries + 1` own timeouts
+     * - keep `(maxRetries + 1) × timeoutMs` well below `maxWaitMs`, else run halts with `max_wait_exceeded` and releases job
+     */
+    timeoutMs?: number | false;
+    /** Called and awaited after every HTTP attempt (before `onJobDone` on final attempt). */
+    onAttempt?: (job: J, info: LlmWorkerAttemptInfo) => unknown;
+    /** Daemon only: called and awaited when queue drains before sleeping. */
+    onIdle?: () => unknown;
+    /**
+     * **Halt hook**: called and awaited on `FETCH_FAILED`, `BUCKET_FAILED`, or `max_wait_exceeded` (never on `stop()`).
+     *
+     * - restarting from `onHalt` is permitted; add backoff to avoid tight restart loops
+     * - pass `{ force: true }` to clear a persisted `max_wait_exceeded` lock
+     */
+    onHalt?: (error: LimiterError) => unknown;
+    /** Called and awaited when attempt triggers new global backoff lock (`waitMs > 0`). */
+    onBackoff?: (info: LlmWorkerBackoffInfo) => unknown;
+    /** Receives uncaught errors from `fetchJob` and worker hooks. */
+    onError?: (error: unknown, context: LlmWorkerErrorContext<J>) => void;
+};
+
+/** Configuration for generate pull worker (`kind?: 'generate'`). */
+export type LlmGenerateWorkerOptions<M extends string = never, J = unknown> = LlmWorkerCommonOptions<M, J> & {
+    /** Worker kind (`'generate'` by default). */
+    kind?: 'generate';
+    /** Worker-level request defaults (over model defaults, under per-job `options`). */
+    defaults?: LlmDefaults;
+    /** Worker-level `extra` defaults (over model `extra`, under per-job `options.extra`). */
+    extra?: Record<string, unknown>;
+    /** Serialized job fetcher; return `null`/`undefined` when empty (rejections halt with `FETCH_FAILED`). */
+    fetchJob: () => LlmGenerateWorkerJob<J> | null | undefined | Promise<LlmGenerateWorkerJob<J> | null | undefined>;
+    /** Called and awaited on job finish, failure, or release; holds concurrency slot until settled. */
+    onJobDone?: (job: J, result: Result<LlmOutput, LlmError>, info: LlmWorkerJobInfo) => unknown;
+};
+
+/** Configuration for embed pull worker (`kind: 'embed'`). */
+export type LlmEmbedWorkerOptions<M extends string = never, J = unknown> = LlmWorkerCommonOptions<M, J> & {
+    /** Worker kind (`'embed'` for embedding models). */
+    kind: 'embed';
+    /** Serialized job fetcher; return `null`/`undefined` when empty (rejections halt with `FETCH_FAILED`). */
+    fetchJob: () => LlmEmbedWorkerJob<J> | null | undefined | Promise<LlmEmbedWorkerJob<J> | null | undefined>;
+    /** Called and awaited on job finish, failure, or release; holds concurrency slot until settled. */
+    onJobDone?: (job: J, result: Result<LlmEmbedOutput, LlmError>, info: LlmWorkerJobInfo) => unknown;
+};
+
+/** Configuration for `createLlmWorker`. */
+export type LlmWorkerOptions<M extends string = never, J = unknown> =
+    | LlmGenerateWorkerOptions<M, J>
+    | LlmEmbedWorkerOptions<M, J>;
+
+/** Pull-based worker bound to configured model on `Llm` instance. */
+export type LlmWorker = {
+    /** One-shot run: processes jobs until `fetchJob()` returns `null`/`undefined` or run halts/stops. */
+    drain(options?: { force?: boolean }): Promise<Result<LlmWorkerSummary, LimiterError>>;
+    /** Daemon run: stays alive across empty periods, idling until `wake()` or `stop()`. */
+    start(options?: { force?: boolean }): Promise<Result<LlmWorkerSummary, LimiterError>>;
+    /** Wakes idle/draining daemon (or active `drain()`) to poll `fetchJob()` again. */
+    wake(): LlmWorkerStatus;
+    /**
+     * **Stops active run**: returns active run summary promise.
+     *
+     * - pass `{ abort: true }` to abort in-flight HTTP calls
+     * - never `await worker.stop()` inside worker callbacks; use `void worker.stop()`
+     */
+    stop(options?: { abort?: boolean }): Promise<Result<LlmWorkerSummary, LimiterError>>;
+    /** Resolves when worker is idle (not running or sleeping in daemon mode). */
+    whenIdle(): Promise<void>;
+    /** True when worker is idle or sleeping in daemon mode. */
+    isIdle(): boolean;
+    /** Snapshot of worker state, counts, backoff lock, and current/last run totals. */
+    getStatus(): LlmWorkerStatus;
+};

@@ -16,7 +16,7 @@ import { callerAbortError, createOpenAiCompatibleProvider, fetchJson } from '@sm
 // -------------------------------------------------------------------
 
 /**
- * **Ollama provider options**.
+ * **Ollama provider options.**
  *
  * - `baseUrl`: OpenAI-compatible endpoint URL (defaults to `http://localhost:11434/v1`)
  * - `apiKey`: optional bearer token (authenticated reverse proxies)
@@ -26,13 +26,13 @@ import { callerAbortError, createOpenAiCompatibleProvider, fetchJson } from '@sm
 export type OllamaOptions = { baseUrl?: string; apiKey?: string; timeoutMs?: number; fetch?: typeof fetch };
 
 /**
- * **Options for `fetchOllamaCapabilities`**.
+ * **Options for `fetchOllamaCapabilities`.**
  *
  * - `baseUrl`: server endpoint URL
  * - `apiKey`: optional bearer token (authenticated reverse proxies)
- * - `signal`: abort signal
  * - `timeoutMs`: request timeout (defaults to 30 s)
  * - `fetch`: optional custom fetch implementation
+ * - `signal`: abort signal
  */
 export type OllamaCapabilitiesOptions = Pick<OllamaOptions, 'baseUrl' | 'apiKey' | 'fetch' | 'timeoutMs'> & {
     signal?: AbortSignal;
@@ -71,7 +71,7 @@ export const OLLAMA_SUPPORT: LlmProviderSupport = {
 // -------------------------------------------------------------------
 
 /**
- * **Provider adapter for local Ollama server** via OpenAI-compatible endpoint.
+ * **Provider adapter for local Ollama server**: via OpenAI-compatible endpoint.
  *
  * - supports images, tools, reasoning, grammar-based JSON format, and batch embeddings
  * - strips unsupported `tool_choice` parameter (removes `tools` when choice is `none`)
@@ -92,7 +92,7 @@ export function createOllamaProvider(options: OllamaOptions = {}): LlmProvider {
 }
 
 /**
- * **Fetches installed model capabilities from Ollama server** (`GET /api/tags`).
+ * **Fetches installed model capabilities from Ollama**: via `GET /api/tags`.
  *
  * - queries model tags and maps reported capabilities (`vision`, `tools`, `thinking`, `embedding`)
  * - strips `/v1` suffix and trailing slashes from base URL

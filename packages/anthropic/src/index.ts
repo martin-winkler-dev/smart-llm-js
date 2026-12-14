@@ -12,7 +12,7 @@ import { readMessage, toProviderError } from './response.js';
 // -------------------------------------------------------------------
 
 /**
- * **Anthropic provider options**.
+ * **Anthropic provider options.**
  *
  * - `apiKey`: API key (defaults to env `ANTHROPIC_API_KEY`)
  * - `env`: environment lookup map (defaults to `process.env`)
@@ -39,8 +39,8 @@ export type AnthropicOptions = {
  *
  * - `params`: deep-merged over built Messages params last (`null` deletes key)
  * - `thinkingBudgets`: manual thinking budget per reasoning effort (integers >= 1024) instead of adaptive thinking
- * - `thinkingDisplay`: thinking display (defaults to `summarized`)
- * - `thinkingOff`: thinking sent for reasoning effort `none` (defaults to `disabled`; `omit` sends nothing)
+ * - `thinkingDisplay`: `summarized` (default) or `omitted`
+ * - `thinkingOff`: thinking sent for reasoning effort `none` (`disabled` default, `between_tools`; `omit` sends nothing)
  * - `webSearchTool`: merged into web search tool definition (e.g. `max_uses`, `allowed_domains`)
  */
 export type AnthropicExtra = {
@@ -110,13 +110,13 @@ const DEEP_EXTRA_KEYS: ReadonlySet<string> = new Set(['params', 'thinkingBudgets
 /** Request fields that `extra.params` may not set. */
 const REQUEST_PARAM_KEYS = ['model', 'messages', 'stream'] as const;
 
-/** Reasoning efforts accepting thinking budget. */
+/** Reasoning effort levels accepting a thinking budget. */
 const THINKING_EFFORTS: readonly string[] = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
-/** Values of `extra.thinkingDisplay`. */
+/** Allowed values for `extra.thinkingDisplay`. */
 const THINKING_DISPLAYS: readonly unknown[] = ['summarized', 'omitted'];
 
-/** Values of `extra.thinkingOff`. */
+/** Allowed values for `extra.thinkingOff`. */
 const THINKING_OFF_VALUES: readonly unknown[] = ['disabled', 'between_tools', 'omit'];
 
 // -------------------------------------------------------------------
@@ -124,13 +124,13 @@ const THINKING_OFF_VALUES: readonly unknown[] = ['disabled', 'between_tools', 'o
 // -------------------------------------------------------------------
 
 /**
- * **Provider adapter for Anthropic Messages API** via official `@anthropic-ai/sdk`.
+ * **Provider adapter for Anthropic Messages API**: via official `@anthropic-ai/sdk`.
  *
  * - supports images, tools, web search, reasoning (adaptive or budget thinking), batch calls, and native JSON
- * - takes SDK client instance (its positive `timeout` per request, else 10 min) or options (SDK retries off: core retries)
- * - replays assistant tool turns verbatim via first tool call `extra_content.anthropic.content`; thinking only in current tool loop
- * - no embeddings (Anthropic has no embeddings endpoint); non-streaming only
- * - never throws from `generate`/`listModels`; failures returned as Result
+ * - takes SDK client instance (uses its positive `timeout`, else 10 min) or options (SDK retries off; core retries)
+ * - replays assistant tool turns verbatim via first tool call `extra_content.anthropic.content`; thinking kept only in current tool loop
+ * - non-streaming only; no embeddings (Anthropic has no embeddings endpoint)
+ * - never throws from `generate`/`listModels`; failures returned as `Result`
  * @throws {TypeError} If options are unsupported or invalid, or API key is missing.
  */
 export function createAnthropicProvider(client: Anthropic | AnthropicOptions = {}): LlmProvider {
@@ -264,7 +264,7 @@ function toClient(options: AnthropicOptions): Anthropic {
     });
 }
 
-/** Returns client `timeout` when positive number (duck-typed wrappers may lack it), else default timeout. */
+/** Returns positive finite client `timeout`, else default timeout (duck-typed wrappers may omit it). */
 function toClientTimeout(client: Anthropic): number {
     const { timeout } = client as { timeout?: unknown };
     return typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0 ? timeout : DEFAULT_TIMEOUT_MS;
@@ -285,11 +285,11 @@ function isPositiveInteger(value: unknown): boolean {
 }
 
 /**
- * **Validates Anthropic extra options**.
+ * **Validates Anthropic extra options.**
  *
- * - keys: params, thinkingBudgets, thinkingDisplay, thinkingOff, webSearchTool
- * - `params`: plain object without model, messages, stream
- * - `thinkingBudgets`: plain object of effort levels (minimal..max) with integers >= 1024
+ * - keys: `params`, `thinkingBudgets`, `thinkingDisplay`, `thinkingOff`, `webSearchTool`
+ * - `params`: plain object without `model`, `messages`, `stream`
+ * - `thinkingBudgets`: plain object of effort levels (`minimal`..`max`) with integers >= 1024
  * - `webSearchTool`: plain object
  * @throws {TypeError} If keys are unsupported or values invalid.
  */
@@ -347,7 +347,7 @@ function validateThinkingBudgets(budgets: unknown, option: string): void {
     }
 }
 
-/** Merges extra layers (later wins); params, thinkingBudgets, webSearchTool deep-merged. */
+/** Merges extra layers (later wins); `params`, `thinkingBudgets`, and `webSearchTool` deep-merged. */
 function mergeAnthropicExtra(layers: Record<string, unknown>[]): Record<string, unknown> {
     const merged: Record<string, unknown> = {};
     for (const layer of layers) {

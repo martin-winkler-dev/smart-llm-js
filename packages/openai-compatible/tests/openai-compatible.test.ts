@@ -9,7 +9,7 @@ import { createOpenAiCompatibleProvider, type OpenAiCompatibleOptions, statusErr
 // --- 1. Types
 // -------------------------------------------------------------------
 
-/** Recorded HTTP request sent to the mock fetch implementation. */
+/** HTTP request recorded by mock fetch. */
 type Sent = { url: string; init: RequestInit; body: Record<string, unknown> | undefined };
 
 // -------------------------------------------------------------------
@@ -31,7 +31,7 @@ const call = { signal: new AbortController().signal, extra: {} };
 // --- 3. Private Functions
 // -------------------------------------------------------------------
 
-/** Creates fake queued fetch implementation recording requests. */
+/** Creates fake queued fetch recording requests. */
 function fakeFetch(...answers: (() => Response)[]): { fetch: typeof fetch; sent: Sent[] } {
     const sent: Sent[] = [];
     async function fetcher(url: string | URL | Request, init: RequestInit = {}): Promise<Response> {
@@ -431,7 +431,7 @@ describe('createOpenAiCompatibleProvider', () => {
 describe('answers of failed calls', () => {
     const reasoned = { content: 'hel', reasoning_content: 'thought' };
 
-    /** Creates test provider instance with queued responses. */
+    /** Creates provider with queued responses. */
     function provider(...answers: (() => Response)[]) {
         return createOpenAiCompatibleProvider({
             name: 'p',
@@ -653,7 +653,7 @@ describe('statusError', () => {
 });
 
 describe('caller abort and internal timeout', () => {
-    /** Fetch that rejects with the abort reason once the signal fires. */
+    /** Fetch rejecting with abort reason once signal fires. */
     function hangingFetch(_url: string, init: RequestInit): Promise<Response> {
         return new Promise((_resolve, reject) => {
             init.signal?.addEventListener('abort', () => reject(init.signal?.reason));
@@ -768,7 +768,7 @@ describe('malformed completions', () => {
         return createOpenAiCompatibleProvider({ name: 'p', baseUrl: 'http://x', fetch: fakeFetch(json(body)).fetch });
     }
 
-    it('fails with unexpected for a choice or message that is no object', async () => {
+    it('fails with unexpected for a choice or message that is not an object', async () => {
         for (const choices of [[{ finish_reason: 'stop', message: null }], [{ message: 'str' }], [null], 'abc']) {
             expect(await answering({ choices }).generate(request, call)).toEqual({
                 ok: false,

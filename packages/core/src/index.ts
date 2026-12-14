@@ -5,6 +5,7 @@
 // --- 1. Types
 // -------------------------------------------------------------------
 
+export type { LimiterError, LimiterErrorCode } from 'smart-limit';
 export type {
     Llm,
     LlmAnswer,
@@ -17,8 +18,12 @@ export type {
     LlmEmbedOutput,
     LlmEmbedRequest,
     LlmEmbedTask,
+    LlmEmbedWorkerJob,
+    LlmEmbedWorkerOptions,
     LlmError,
     LlmErrorCode,
+    LlmGenerateWorkerJob,
+    LlmGenerateWorkerOptions,
     LlmImagePart,
     LlmJsonMode,
     LlmJsonSchema,
@@ -54,6 +59,23 @@ export type {
     LlmToolCall,
     LlmToolChoice,
     LlmUsage,
+    LlmWorker,
+    LlmWorkerAttemptInfo,
+    LlmWorkerBackoffInfo,
+    LlmWorkerCallOptions,
+    LlmWorkerCommonOptions,
+    LlmWorkerDoneReason,
+    LlmWorkerErrorContext,
+    LlmWorkerErrorSource,
+    LlmWorkerJobInfo,
+    LlmWorkerJobStatus,
+    LlmWorkerKind,
+    LlmWorkerMode,
+    LlmWorkerOptions,
+    LlmWorkerState,
+    LlmWorkerStatus,
+    LlmWorkerStopReason,
+    LlmWorkerSummary,
     Result,
 } from './types.js';
 
@@ -72,3 +94,4 @@ export {
     schemaInstruction,
     toStrictSchema,
 } from './schema.js';
+export { createLlmWorker } from './worker.js';
