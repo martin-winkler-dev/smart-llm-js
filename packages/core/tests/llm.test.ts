@@ -528,6 +528,112 @@ describe('JSON answers', () => {
         expect(String(adapter.calls[0]?.request.messages[0]?.content)).toContain('JSON Schema');
     });
 
+    it('prompt: strips echoed type=json_object from json in normal and batch calls while keeping raw text', async () => {
+        const closed = {
+            type: 'object',
+            properties: { verdict: { type: 'string', enum: ['read'] }, text: { type: 'string' } },
+            required: ['verdict', 'text'],
+            additionalProperties: false,
+        };
+        const union = {
+            anyOf: [
+                closed,
+                {
+                    type: 'object',
+                    properties: { verdict: { type: 'string', enum: ['remove'] } },
+                    required: ['verdict'],
+                    additionalProperties: false,
+                },
+            ],
+        };
+        const raw = '{"type":"json_object","verdict":"read","text":"Several international"}';
+        for (const [targetSchema, batch] of [
+            [closed, false],
+            [union, false],
+            [union, true],
+        ] as const) {
+            const adapter = createFakeProvider('p', { json: 'prompt', batch: true });
+            const llm = createLlm({
+                providers: {
+                    p: {
+                        adapter,
+                        models: { m: { model: 'm', capabilities: { json: 'prompt', batch: { supported: true } } } },
+                    },
+                },
+            });
+            adapter.reply(answer(raw));
+            const target = { type: 'json_schema' as const, json_schema: { name: 'answer', schema: targetSchema } };
+            expect(await llm.generate({ model: 'm', messages, response_format: target, batch })).toMatchObject({
+                ok: true,
+                data: {
+                    text: raw,
+                    json: { verdict: 'read', text: 'Several international' },
+                },
+            });
+        }
+    });
+
+    it('prompt: keeps type=json_object when schema declares a root type property', async () => {
+        const adapter = createFakeProvider('p', { json: 'prompt' });
+        const llm = createLlm({
+            providers: { p: { adapter, models: { m: { model: 'm', capabilities: { json: 'prompt' } } } } },
+        });
+        const withType = {
+            type: 'json_schema' as const,
+            json_schema: { name: 'typed', schema: { type: 'object', properties: { type: { type: 'string' } } } },
+        };
+        const raw = '{"type":"json_object"}';
+        adapter.reply(answer(raw));
+        expect(await llm.generate({ model: 'm', messages, response_format: withType })).toMatchObject({
+            ok: true,
+            data: { text: raw, json: { type: 'json_object' } },
+        });
+    });
+
+    it('native and strict: do not strip echoed type=json_object', async () => {
+        const closed = {
+            type: 'object',
+            properties: { kind: { type: 'string', enum: ['noun'] } },
+            required: ['kind'],
+            additionalProperties: false,
+        };
+        const target = { type: 'json_schema' as const, json_schema: { name: 'word', schema: closed } };
+        for (const mode of ['native', 'strict'] as const) {
+            const adapter = createFakeProvider('p', { json: mode });
+            const llm = createLlm({
+                providers: { p: { adapter, models: { m: { model: 'm', capabilities: { json: mode } } } } },
+            });
+            adapter.reply(answer('{"type":"json_object","kind":"noun"}'));
+            expect(await llm.generate({ model: 'm', messages, response_format: target })).toMatchObject({
+                ok: false,
+                error: { code: 'invalid_json', retryable: false },
+            });
+        }
+    });
+
+    it('prompt: mismatch message names the real cause, not the echoed type key', async () => {
+        const adapter = createFakeProvider('p', { json: 'prompt' });
+        const llm = createLlm({
+            providers: { p: { adapter, models: { m: { model: 'm', capabilities: { json: 'prompt' } } } } },
+        });
+        const closed = {
+            type: 'object',
+            properties: { kind: { type: 'string' } },
+            required: ['kind'],
+            additionalProperties: false,
+        };
+        const target = { type: 'json_schema' as const, json_schema: { name: 'word', schema: closed } };
+        adapter.reply(answer('{"type":"json_object","kind":1}'));
+        expect(await llm.generate({ model: 'm', messages, response_format: target })).toMatchObject({
+            ok: false,
+            error: {
+                code: 'invalid_json',
+                message: 'The answer does not match the schema: $.kind is not of type string',
+                output: { json: { kind: 1 } },
+            },
+        });
+    });
+
     it('prompt: fails on schema mismatch without retrying in normal and batch calls', async () => {
         for (const batch of [false, true]) {
             const adapter = createFakeProvider();
@@ -572,6 +678,12 @@ describe('JSON answers', () => {
         expect(await llm.generate({ model: 'm', messages, response_format: { type: 'json_object' } })).toMatchObject({
             ok: true,
             data: { json: { a: 1 } },
+        });
+        const raw = '{"type":"json_object","a":1}';
+        adapter.reply(answer(raw));
+        expect(await llm.generate({ model: 'm', messages, response_format: { type: 'json_object' } })).toMatchObject({
+            ok: true,
+            data: { text: raw, json: { a: 1 } },
         });
     });
 

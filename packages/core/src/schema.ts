@@ -93,6 +93,26 @@ export function removeOptionalNulls(value: unknown, schema: LlmJsonSchema): unkn
 }
 
 /**
+ * **Strips echoed `"type": "json_object"` root key**: normalizes provider echo from `response_format: { type: 'json_object' }`.
+ *
+ * - returns value unchanged unless it is a JSON object with own `type === 'json_object'`
+ * - without a schema, or schema not naming root `type`: drops `type` (mismatches then name the real cause)
+ * - schema naming root `type` (properties, required, patternProperties, const/enum): drops it only when that turns a mismatch into a match
+ */
+export function stripJsonObjectEcho(value: unknown, schema: LlmJsonSchema | undefined): unknown {
+    if (!isJsonObject(value) || !Object.hasOwn(value, 'type') || value.type !== 'json_object') {
+        return value;
+    }
+    const stripped = Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'type'));
+    if (schema === undefined || !declaresRootProperty(schema, 'type', schema, new Set())) {
+        return stripped;
+    }
+    return findSchemaMismatch(value, schema) !== undefined && findSchemaMismatch(stripped, schema) === undefined
+        ? stripped
+        : value;
+}
+
+/**
  * **Finds first validation mismatch**: checks value against supported JSON Schema subset.
  *
  * - validates `type`, `enum`, `const`, `properties`, `required`, `additionalProperties: false`, `items`, `anyOf`, local `$ref`s
@@ -183,8 +203,20 @@ function findMismatch(
     }
     if (Array.isArray(schema.anyOf)) {
         const branches = schema.anyOf as LlmJsonSchema[];
-        if (!branches.some((branch) => findMismatch(value, branch, path, root, seen) === undefined)) {
-            return `${path} matches none of anyOf`;
+        const failures: { branch: LlmJsonSchema; mismatch: string }[] = [];
+        for (const branch of branches) {
+            const mismatch = findMismatch(value, branch, path, root, seen);
+            if (mismatch === undefined) {
+                failures.length = 0;
+                break;
+            }
+            failures.push({ branch, mismatch });
+        }
+        if (branches.length === 0 || failures.length === branches.length) {
+            const closest = findClosestBranchMismatch(value, failures, path, root, seen);
+            return closest === undefined
+                ? `${path} matches none of anyOf`
+                : `${path} matches none of anyOf (closest: ${closest})`;
         }
     }
     if (Array.isArray(schema.enum) && !schema.enum.some((entry) => deepEqual(entry, value))) {
@@ -209,6 +241,172 @@ function findMismatch(
         return findObjectMismatch(value, schema, path, root);
     }
     return undefined;
+}
+
+/**
+ * **Checks whether root schema names `key`**: follows local `$ref` and `anyOf`/`oneOf`/`allOf`.
+ *
+ * - named via `properties`, `required`, matching `patternProperties` (invalid pattern counts as match) or `const`/`enum` objects with that key
+ * - open `additionalProperties` does not count: accepts any key, names none
+ */
+function declaresRootProperty(
+    schema: LlmJsonSchema,
+    key: string,
+    root: LlmJsonSchema,
+    seen: ReadonlySet<string>,
+): boolean {
+    if (!isPlainObject(schema)) {
+        return false;
+    }
+    const ref = schema.$ref;
+    if (typeof ref === 'string' && !seen.has(ref)) {
+        const target = resolveRef(ref, root);
+        if (target !== undefined && declaresRootProperty(target, key, root, new Set([...seen, ref]))) {
+            return true;
+        }
+    }
+    if (isPlainObject(schema.properties) && Object.hasOwn(schema.properties, key)) {
+        return true;
+    }
+    if (Array.isArray(schema.required) && schema.required.includes(key)) {
+        return true;
+    }
+    if (
+        isPlainObject(schema.patternProperties) &&
+        Object.keys(schema.patternProperties).some((p) => matchesPattern(p, key))
+    ) {
+        return true;
+    }
+    const literals = [...('const' in schema ? [schema.const] : []), ...(Array.isArray(schema.enum) ? schema.enum : [])];
+    if (literals.some((literal) => isJsonObject(literal) && Object.hasOwn(literal, key))) {
+        return true;
+    }
+    for (const combinator of ['anyOf', 'oneOf', 'allOf'] as const) {
+        const branches = schema[combinator];
+        if (
+            Array.isArray(branches) &&
+            branches.some((branch) => declaresRootProperty(branch as LlmJsonSchema, key, root, seen))
+        ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Tests `key` against a `patternProperties` regex; invalid pattern counts as match (keeps key). */
+function matchesPattern(pattern: string, key: string): boolean {
+    try {
+        return new RegExp(pattern, 'u').test(key);
+    } catch {
+        return true;
+    }
+}
+
+/** Similarity score of a failing `anyOf` branch (`matched` > 0 indicates partial match). */
+type BranchScore = { matched: number; errors: number };
+
+/** Picks mismatch of closest failing `anyOf` branch when at least one branch partially matches. */
+function findClosestBranchMismatch(
+    value: unknown,
+    failures: readonly { branch: LlmJsonSchema; mismatch: string }[],
+    path: string,
+    root: LlmJsonSchema,
+    seen: ReadonlySet<string>,
+): string | undefined {
+    let bestMismatch: string | undefined;
+    let bestScore: BranchScore = { matched: 0, errors: Number.POSITIVE_INFINITY };
+    for (const { branch, mismatch } of failures) {
+        const score = scoreBranch(value, branch, path, root, seen);
+        if (
+            score.matched > 0 &&
+            (score.matched > bestScore.matched ||
+                (score.matched === bestScore.matched && score.errors < bestScore.errors))
+        ) {
+            bestScore = score;
+            bestMismatch = mismatch;
+        }
+    }
+    return bestMismatch;
+}
+
+/** Scores how closely a value matches a failing `anyOf` branch (`matched` > 0 means partial match). */
+function scoreBranch(
+    value: unknown,
+    schema: LlmJsonSchema,
+    path: string,
+    root: LlmJsonSchema,
+    seen: ReadonlySet<string>,
+): BranchScore {
+    if (!isPlainObject(schema)) {
+        return { matched: 0, errors: 1 };
+    }
+    const ref = schema.$ref;
+    if (typeof ref === 'string' && !seen.has(ref)) {
+        const target = resolveRef(ref, root);
+        if (target !== undefined) {
+            return scoreBranch(value, target, path, root, new Set([...seen, ref]));
+        }
+    }
+    if (Array.isArray(schema.anyOf) && !isPlainObject(schema.properties) && !isPlainObject(schema.items)) {
+        let best: BranchScore = { matched: 0, errors: Number.POSITIVE_INFINITY };
+        for (const branch of schema.anyOf as LlmJsonSchema[]) {
+            const score = scoreBranch(value, branch, path, root, seen);
+            if (score.matched > best.matched || (score.matched === best.matched && score.errors < best.errors)) {
+                best = score;
+            }
+        }
+        return best.errors === Number.POSITIVE_INFINITY ? { matched: 0, errors: 1 } : best;
+    }
+    const types = typeof schema.type === 'string' ? [schema.type] : Array.isArray(schema.type) ? schema.type : [];
+    if (types.length > 0 && !types.some((type) => hasType(value, type as string))) {
+        return { matched: 0, errors: 1 };
+    }
+    if (isJsonObject(value)) {
+        let matched = 1;
+        let errors = 0;
+        if (Array.isArray(schema.enum) && !schema.enum.some((entry) => deepEqual(entry, value))) {
+            errors += 1;
+        }
+        if ('const' in schema && !deepEqual(schema.const, value)) {
+            errors += 1;
+        }
+        const properties = (isPlainObject(schema.properties) ? schema.properties : {}) as Record<string, LlmJsonSchema>;
+        if (Array.isArray(schema.required)) {
+            for (const key of schema.required as string[]) {
+                if (!Object.hasOwn(value, key)) {
+                    errors += 1;
+                }
+            }
+        }
+        for (const [key, entry] of Object.entries(value)) {
+            const property = ownProperty(properties, key);
+            if (property === undefined) {
+                if (schema.additionalProperties === false) {
+                    errors += 1;
+                }
+                continue;
+            }
+            if (findMismatch(entry, property, `${path}.${key}`, root, new Set()) === undefined) {
+                matched += 1;
+            } else {
+                errors += 1;
+            }
+        }
+        return { matched, errors };
+    }
+    if (Array.isArray(value) && isPlainObject(schema.items)) {
+        let matched = 1;
+        let errors = 0;
+        for (const [index, item] of value.entries()) {
+            if (findMismatch(item, schema.items as LlmJsonSchema, `${path}[${index}]`, root, new Set()) === undefined) {
+                matched += 1;
+            } else {
+                errors += 1;
+            }
+        }
+        return { matched, errors };
+    }
+    return { matched: 0, errors: 1 };
 }
 
 /** Resolves local `#/$defs/<name>` or `#/definitions/<name>` ref against root; `undefined` otherwise. */

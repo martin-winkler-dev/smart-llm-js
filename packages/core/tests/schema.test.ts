@@ -8,6 +8,7 @@ import {
     parseJsonText,
     removeOptionalNulls,
     schemaInstruction,
+    stripJsonObjectEcho,
     toStrictSchema,
 } from '../src/schema.js';
 
@@ -402,6 +403,190 @@ describe('findSchemaMismatch', () => {
     it('compares sparse array const values by index', () => {
         // biome-ignore lint/suspicious/noSparseArray: sparse array is the case under test
         expect(findSchemaMismatch([1, null], { const: [1, ,] })).toBe('$ is not [1,null]');
+    });
+
+    it('reports closest failing branch mismatch for anyOf', () => {
+        const union = {
+            anyOf: [
+                {
+                    type: 'object',
+                    properties: { verdict: { type: 'string', enum: ['read'] }, text: { type: 'string' } },
+                    required: ['verdict', 'text'],
+                    additionalProperties: false,
+                },
+                {
+                    type: 'object',
+                    properties: { verdict: { type: 'string', enum: ['remove'] } },
+                    required: ['verdict'],
+                    additionalProperties: false,
+                },
+                {
+                    type: 'object',
+                    properties: { verdict: { type: 'string', enum: ['unsure'] } },
+                    required: ['verdict'],
+                    additionalProperties: false,
+                },
+            ],
+        };
+        expect(findSchemaMismatch({ type: 'json_object', verdict: 'read', text: 'hi' }, union)).toBe(
+            '$ matches none of anyOf (closest: $.type is not allowed)',
+        );
+        expect(findSchemaMismatch({ verdict: 'read', text: 42 }, union)).toBe(
+            '$ matches none of anyOf (closest: $.text is not of type string)',
+        );
+        expect(findSchemaMismatch({ verdict: 'read' }, union)).toBe(
+            '$ matches none of anyOf (closest: $.text is missing)',
+        );
+        expect(findSchemaMismatch(true, { anyOf: [] })).toBe('$ matches none of anyOf');
+    });
+
+    it('reports closest failing branch mismatch for $ref and array anyOf branches', () => {
+        const withRefs = {
+            anyOf: [{ $ref: '#/$defs/A' }, { $ref: '#/$defs/B' }],
+            $defs: {
+                A: {
+                    type: 'object',
+                    properties: { kind: { const: 'a' }, count: { type: 'integer' } },
+                    required: ['kind', 'count'],
+                    additionalProperties: false,
+                },
+                B: {
+                    type: 'object',
+                    properties: { kind: { const: 'b' }, items: { type: 'array', items: { type: 'string' } } },
+                    required: ['kind', 'items'],
+                    additionalProperties: false,
+                },
+            },
+        };
+        expect(findSchemaMismatch({ kind: 'a', count: 'bad' }, withRefs)).toBe(
+            '$ matches none of anyOf (closest: $.count is not of type integer)',
+        );
+        expect(
+            findSchemaMismatch(['ok', 2], {
+                anyOf: [
+                    { type: 'array', items: { type: 'string' } },
+                    { type: 'array', items: { type: 'boolean' } },
+                ],
+            }),
+        ).toBe('$ matches none of anyOf (closest: $[1] is not of type string)');
+    });
+});
+
+describe('stripJsonObjectEcho', () => {
+    const union = {
+        anyOf: [
+            {
+                type: 'object',
+                properties: { verdict: { type: 'string', enum: ['read'] }, text: { type: 'string' } },
+                required: ['verdict', 'text'],
+                additionalProperties: false,
+            },
+            {
+                type: 'object',
+                properties: { verdict: { type: 'string', enum: ['remove'] } },
+                required: ['verdict'],
+                additionalProperties: false,
+            },
+            {
+                type: 'object',
+                properties: { verdict: { type: 'string', enum: ['unsure'] } },
+                required: ['verdict'],
+                additionalProperties: false,
+            },
+        ],
+    };
+
+    it('strips echoed type key for closed objects, root anyOf, open objects and plain json_object', () => {
+        const closed = {
+            type: 'object',
+            properties: { verdict: { type: 'string' } },
+            required: ['verdict'],
+            additionalProperties: false,
+        };
+        expect(stripJsonObjectEcho({ type: 'json_object', verdict: 'read' }, closed)).toEqual({ verdict: 'read' });
+        expect(
+            stripJsonObjectEcho({ type: 'json_object', verdict: 'read', text: 'Several international' }, union),
+        ).toEqual({ verdict: 'read', text: 'Several international' });
+        expect(stripJsonObjectEcho({ type: 'json_object', verdict: 'remove' }, union)).toEqual({ verdict: 'remove' });
+        expect(stripJsonObjectEcho({ type: 'json_object', a: 1 }, { type: 'object' })).toEqual({ a: 1 });
+        expect(stripJsonObjectEcho({ type: 'json_object', a: 1 }, undefined)).toEqual({ a: 1 });
+    });
+
+    it('strips optional type key when enum excludes json_object', () => {
+        const typed = {
+            type: 'object',
+            properties: { type: { type: 'string', enum: ['note', 'warn'] }, body: { type: 'string' } },
+            required: ['body'],
+        };
+        expect(stripJsonObjectEcho({ type: 'json_object', body: 'hi' }, typed)).toEqual({ body: 'hi' });
+    });
+
+    it('preserves type key when schema declares it accepting json_object, via $ref, anyOf, const, or required', () => {
+        const direct = { type: 'object', properties: { type: { type: 'string' } } };
+        const viaRef = {
+            $ref: '#/$defs/Root',
+            $defs: { Root: { type: 'object', properties: { type: { type: 'string' } } } },
+        };
+        const viaAnyOf = { anyOf: [{ type: 'object', properties: { type: { type: 'string' } } }] };
+        const withConst = { type: 'object', properties: { type: { const: 'json_object' } } };
+        const required = { type: 'object', properties: { type: { type: 'string' } }, required: ['type'] };
+        for (const s of [direct, viaRef, viaAnyOf, withConst, required]) {
+            expect(stripJsonObjectEcho({ type: 'json_object', a: 1 }, s)).toEqual({ type: 'json_object', a: 1 });
+        }
+    });
+
+    it('keeps type key named only by required, patternProperties or a const/enum object', () => {
+        const value = { type: 'json_object', a: 1 };
+        for (const s of [
+            { type: 'object', required: ['type'] },
+            { type: 'object', patternProperties: { '^ty': {} } },
+            { type: 'object', patternProperties: { '(': {} } },
+            { const: { type: 'json_object', a: 1 } },
+            { enum: [{ type: 'json_object', a: 1 }, { a: 2 }] },
+        ]) {
+            expect(stripJsonObjectEcho(value, s)).toEqual(value);
+        }
+        expect(stripJsonObjectEcho(value, { type: 'object', patternProperties: { '^x': {} } })).toEqual({ a: 1 });
+        expect(stripJsonObjectEcho(value, { type: 'object', additionalProperties: { type: 'string' } })).toEqual({
+            a: 1,
+        });
+    });
+
+    it('strips undeclared type key even when the rest still fails, so the mismatch names the real cause', () => {
+        const stripped = stripJsonObjectEcho({ type: 'json_object', verdict: 'read', text: 123 }, union);
+        expect(stripped).toEqual({ verdict: 'read', text: 123 });
+        expect(findSchemaMismatch(stripped, union)).toBe(
+            '$ matches none of anyOf (closest: $.text is not of type string)',
+        );
+    });
+
+    it('preserves non-json_object values, declared type keys whose removal still fails, and non-objects', () => {
+        const requiredWrong = {
+            type: 'object',
+            properties: { type: { const: 'other' }, a: { type: 'string' } },
+            required: ['type', 'a'],
+            additionalProperties: false,
+        };
+        expect(stripJsonObjectEcho({ type: 'other', verdict: 'remove' }, union)).toEqual({
+            type: 'other',
+            verdict: 'remove',
+        });
+        expect(stripJsonObjectEcho({ type: 'json_object', a: 'ok' }, requiredWrong)).toEqual({
+            type: 'json_object',
+            a: 'ok',
+        });
+        const date = new Date(0);
+        for (const value of [[1, 2], null, 'x', date]) {
+            expect(stripJsonObjectEcho(value, undefined)).toBe(value);
+        }
+    });
+
+    it('keeps a __proto__ key as an own field instead of setting the prototype', () => {
+        const raw = JSON.parse('{"type":"json_object","a":"x","__proto__":{"isAdmin":true}}');
+        const stripped = stripJsonObjectEcho(raw, undefined) as { isAdmin?: unknown };
+        expect(stripped.isAdmin).toBeUndefined();
+        expect(Object.getPrototypeOf(stripped)).toBe(Object.prototype);
+        expect(Object.hasOwn(stripped, '__proto__')).toBe(true);
     });
 });
 

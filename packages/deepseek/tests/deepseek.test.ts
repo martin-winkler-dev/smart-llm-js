@@ -210,6 +210,47 @@ describe('DeepSeek through createLlm', () => {
         expect(bodies[0]).toMatchObject({ response_format: { type: 'json_object' }, user: 'u' });
     });
 
+    it('strips echoed type=json_object from root anyOf closed schema answers while keeping raw text', async () => {
+        const union: LlmResponseFormat = {
+            type: 'json_schema',
+            json_schema: {
+                name: 'answer',
+                schema: {
+                    anyOf: [
+                        {
+                            type: 'object',
+                            properties: { verdict: { type: 'string', enum: ['read'] }, text: { type: 'string' } },
+                            required: ['verdict', 'text'],
+                            additionalProperties: false,
+                        },
+                        {
+                            type: 'object',
+                            properties: { verdict: { type: 'string', enum: ['remove'] } },
+                            required: ['verdict'],
+                            additionalProperties: false,
+                        },
+                        {
+                            type: 'object',
+                            properties: { verdict: { type: 'string', enum: ['unsure'] } },
+                            required: ['verdict'],
+                            additionalProperties: false,
+                        },
+                    ],
+                },
+            },
+        };
+        const raw = '{"type":"json_object","verdict":"read","text":"Several international"}';
+        const { llm } = deepseekLlm(reply(raw));
+        const result = await llm.flash('block?', { response_format: union });
+        expect(result).toMatchObject({
+            ok: true,
+            data: {
+                text: raw,
+                json: { verdict: 'read', text: 'Several international' },
+            },
+        });
+    });
+
     it('does not re-send a request whose answer does not match the schema', async () => {
         const { llm, bodies } = deepseekLlm(reply('{"kind":1}'), reply('{"kind":"verb"}'));
         const result = await llm.flash('word?', { response_format: format });

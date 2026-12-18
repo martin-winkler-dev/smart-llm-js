@@ -31,7 +31,7 @@ import {
     validateDefaults,
     validateRequest,
 } from './request.js';
-import { findSchemaMismatch, parseJsonText, removeOptionalNulls } from './schema.js';
+import { findSchemaMismatch, parseJsonText, removeOptionalNulls, stripJsonObjectEcho } from './schema.js';
 import type {
     Llm,
     LlmCallOptions,
@@ -1045,10 +1045,14 @@ function checkAnswer(prepared: PreparedRequest, output: LlmProviderOutput): Resu
             },
         };
     }
-    const json =
+    const normalized =
         prepared.strict && prepared.schema !== undefined
             ? removeOptionalNulls(parsed.value, prepared.schema)
             : parsed.value;
+    const json =
+        prepared.request.response_format?.type === 'json_object'
+            ? stripJsonObjectEcho(normalized, prepared.schema)
+            : normalized;
     const mismatch = prepared.schema === undefined ? undefined : findSchemaMismatch(json, prepared.schema);
     if (mismatch !== undefined || (prepared.schema === undefined && !isPlainObject(json))) {
         return {
